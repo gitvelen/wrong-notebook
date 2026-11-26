@@ -108,9 +108,11 @@ export async function markImportTaskRead(id: string): Promise<void> {
     notifyImportTasksChanged();
 }
 
-export async function discardImportTask(id: string): Promise<void> {
-    await apiClient.delete(`/api/import-tasks/${encodeURIComponent(id)}`);
+/** 丢弃任务；batchDeleted 表示批内已没有任务、所在批次一并删除 */
+export async function discardImportTask(id: string): Promise<{ batchDeleted: boolean }> {
+    const result = await apiClient.delete<{ batchDeleted?: boolean }>(`/api/import-tasks/${encodeURIComponent(id)}`);
     notifyImportTasksChanged();
+    return { batchDeleted: result?.batchDeleted === true };
 }
 
 /**

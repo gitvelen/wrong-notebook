@@ -18,6 +18,21 @@ export function useImportTaskActions(onChanged?: () => void) {
         markImportTaskRead(task.id).catch((error: unknown) => frontendLogger.warn('[ImportTasks]', 'Mark read failed', { error }));
     };
 
+    /** 丢弃任务，并告知所在批次是否因批内已无任务而一并删除 */
+    const discardWithResult = async (task: ImportTaskSummary): Promise<{ discarded: boolean; batchDeleted: boolean }> => {
+        if (!await confirmDialog(t.importTasks.discardConfirm)) return { discarded: false, batchDeleted: false };
+        try {
+            const result = await discardImportTask(task.id);
+            toast.success(t.importTasks.discarded);
+            onChanged?.();
+            return { discarded: true, batchDeleted: result.batchDeleted };
+        } catch (error) {
+            toast.error(getAnalysisErrorMessage(error, t));
+            onChanged?.();
+            return { discarded: false, batchDeleted: false };
+        }
+    };
+
     return {
         openReview: (task: ImportTaskSummary) => {
             markRead(task);
@@ -39,18 +54,7 @@ export function useImportTaskActions(onChanged?: () => void) {
             onChanged?.();
         },
         /** 返回是否已丢弃 */
-        discard: async (task: ImportTaskSummary): Promise<boolean> => {
-            if (!await confirmDialog(t.importTasks.discardConfirm)) return false;
-            let discarded = false;
-            try {
-                await discardImportTask(task.id);
-                toast.success(t.importTasks.discarded);
-                discarded = true;
-            } catch (error) {
-                toast.error(getAnalysisErrorMessage(error, t));
-            }
-            onChanged?.();
-            return discarded;
-        },
+        discard: async (task: ImportTaskSummary): Promise<boolean> => (await discardWithResult(task)).discarded,
+        discardWithResult,
     };
 }

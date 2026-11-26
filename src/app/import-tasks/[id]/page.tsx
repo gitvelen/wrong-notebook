@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { ScanText } from "lucide-react";
+import { ScanText, Trash2 } from "lucide-react";
 import { CorrectionEditor } from "@/components/correction-editor";
 import { ImportTaskCard } from "@/components/import-tasks/import-task-card";
 import { ReviewFigureTools } from "@/components/import-tasks/review-figure-tools";
@@ -98,29 +98,42 @@ export default function ImportTaskPage() {
         if (saved && (task.batchId || !subjectId)) router.push(backHref);
         if (!saved) refresh();
     };
+    /** 识别结果不对或不需要这道题：丢弃后回到来源页；批内最后一题被丢弃时批次一并删除，回任务列表 */
+    const discard = async () => {
+        const result = await actions.discardWithResult(task);
+        if (result.discarded) router.push(result.batchDeleted ? "/import-tasks" : backHref);
+    };
 
     return (
         <main className={`mx-auto space-y-4 px-4 py-6 md:px-8 md:py-8 ${task.status === "review" ? "max-w-6xl" : "max-w-3xl"}`}>
             <PageHeader backHref={backHref} title={task.batchId ? t.importBatch.title : t.importTasks.title} description={t.importTasks.status[task.status]} />
             <QuestionSaveError message={saver.saveError} onDismiss={saver.dismissSaveError} />
             {task.status === "review" && task.result ? (
-                <CorrectionEditor
-                    initialData={{ ...task.result, source: task.result.source ?? task.source }}
-                    imagePreview={image?.data ?? null}
-                    onSave={save}
-                    onCancel={() => router.push(backHref)}
-                    initialSubjectId={task.targetSubjectId || task.subjectId || matchedNotebook?.id}
-                    figureTools={(draft, update) => (
-                        <ReviewFigureTools
-                            originalImageUrl={image?.data ?? null}
-                            endpoint={`/api/import-tasks/${id}/figure`}
-                            target={`import-task:${id}:figure`}
-                            reload={reloadFigure}
-                            hasFigure={Boolean(draft.hasFigure || draft.figureSvg)}
-                            onChange={(figure) => update(figure)}
-                        />
-                    )}
-                />
+                <>
+                    <div className="flex justify-end">
+                        <Button variant="ghost" className="text-destructive" onClick={() => void discard()} data-testid="import-task-discard">
+                            <Trash2 className="mr-2 h-4 w-4" />
+                            {t.importTasks.discard}
+                        </Button>
+                    </div>
+                    <CorrectionEditor
+                        initialData={{ ...task.result, source: task.result.source ?? task.source }}
+                        imagePreview={image?.data ?? null}
+                        onSave={save}
+                        onCancel={() => router.push(backHref)}
+                        initialSubjectId={task.targetSubjectId || task.subjectId || matchedNotebook?.id}
+                        figureTools={(draft, update) => (
+                            <ReviewFigureTools
+                                originalImageUrl={image?.data ?? null}
+                                endpoint={`/api/import-tasks/${id}/figure`}
+                                target={`import-task:${id}:figure`}
+                                reload={reloadFigure}
+                                hasFigure={Boolean(draft.hasFigure || draft.figureSvg)}
+                                onChange={(figure) => update(figure)}
+                            />
+                        )}
+                    />
+                </>
             ) : (
                 <ImportTaskCard
                     task={task}

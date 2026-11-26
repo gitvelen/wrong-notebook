@@ -26,6 +26,7 @@ import { fetchConfirmBeforeImport } from "@/lib/import/question-import";
 import { readyItems } from "@/lib/question-split/draft";
 import type { BatchDraft } from "@/lib/question-split/draft";
 import { useImportBatch } from "@/lib/hooks/use-import-batch";
+import { useImportTaskActions } from "@/lib/hooks/use-import-task-actions";
 import { usePageImage } from "@/lib/hooks/use-page-image";
 import { usePageImages } from "@/lib/hooks/use-page-images";
 
@@ -40,6 +41,8 @@ export default function ImportBatchPage() {
     const { t } = useLanguage();
     usePageTitle(t.importBatch.title);
     const batchState = useImportBatch(id, { onConflict: () => toast.info(t.importBatch.conflict) });
+    // 不传 onChanged：批次随最后一题被丢弃后已不存在，不再刷新本页
+    const taskActions = useImportTaskActions();
     const { batch, draft, notFound } = batchState;
     const image = usePageImage(batch?.source === "image" ? batch.imageData : null);
     const pageViews = usePageImages(batch?.source === "image" ? batch.images : null);
@@ -178,6 +181,14 @@ export default function ImportBatchPage() {
         toast.success(t.importBatch.confirmAllDone.replace("{count}", String(result.saved)));
     });
 
+    /** 丢弃一道未入库的题；批内已没有任务时批次一并删除，回任务列表，否则刷新本批 */
+    const discardOne = (task: ImportTaskSummary) => run(async () => {
+        const result = await taskActions.discardWithResult(task);
+        if (!result.discarded) return;
+        if (result.batchDeleted) router.push("/import-tasks");
+        else await batchState.refresh();
+    });
+
     const description = `${t.importBatch.source[batch.source]} · ${t.importBatch.phase[batch.phase]}`;
 
     return (
@@ -206,7 +217,7 @@ export default function ImportBatchPage() {
                     onDismissConflict={batchState.dismissConflictCopy}
                 />
             ) : (
-                <BatchProgress batch={batch} image={image} pages={pageViews} busy={busy} onRetryFailed={retry} onRetryOne={retryOne} onConfirmAll={confirmAll} />
+                <BatchProgress batch={batch} image={image} pages={pageViews} busy={busy} onRetryFailed={retry} onRetryOne={retryOne} onConfirmAll={confirmAll} onDiscardOne={discardOne} />
             )}
         </main>
     );

@@ -89,6 +89,8 @@ When text questions come from OCR or contain scratch work, tap **AI fix text (N)
 
 Start with the button at the bottom: with **Review before import** off it reads **Solve and import N questions** and saves each question when solved; with it on it reads **Solve N questions, review later**, and you **Review** each one (saving returns to the batch) or choose **Import the other N as recognized**. The batch appears as "Batch of N questions" under Recognition tasks with counts of imported, duplicate, to-review and failed questions; percentages are stage estimates. Failed questions can be retried individually or together; finished questions are never solved or imported twice.
 
+Questions that were recognized wrongly or that you do not need can be discarded individually: every question that is still being solved, ready for review or failed has **Discard** on the batch page, and the review page opened with **Review** has it too. Discarding deletes only that question's recognition result and leaves the rest of the batch alone; a question that is being saved cannot be discarded. When every question in a batch has been discarded, the batch is removed as well. Discarding during review cannot be undone; a wrongly discarded question has to be photographed and imported again.
+
 Text batches offer three analysis modes in the start bar (defaulting to **AI tags & difficulty only** when every selected question has an answer); whole-file scanned PDF batches offer the same modes once splitting has transcribed the question text:
 
 | Analysis mode | Description |

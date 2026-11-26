@@ -70,8 +70,9 @@ import { POST as CONFIRM_ALL } from '@/app/api/import-batches/[id]/confirm-all/r
 import { POST as READ } from '@/app/api/import-batches/[id]/read/route';
 import { POST as FIX_TEXT } from '@/app/api/import-batches/[id]/fix-text/route';
 import { POST as CONFIRM_TASK } from '@/app/api/import-tasks/[id]/confirm/route';
+import { DELETE as DISCARD_TASK } from '@/app/api/import-tasks/[id]/route';
 import { waitForImportBatchTasksForTest } from '@/lib/import/import-batches';
-import { simulateRestartForTest, waitForImportTaskForTest } from '@/lib/import/import-tasks';
+import { register, simulateRestartForTest, waitForImportTaskForTest } from '@/lib/import/import-tasks';
 import { runQuestionImportTransaction } from '@/lib/question/question-deduplication';
 
 let database: PrismaClient<{ log: Array<{ emit: 'event'; level: 'query' }> }>;
@@ -1385,5 +1386,114 @@ describe('按原样入库（analysis=none）', () => {
         });
         expect(response.status).toBe(400);
         expect(data.message).toBe('IMPORT_BATCH_INVALID_INPUT');
+    });
+});
+
+describe('批次内逐题丢弃', () => {
+    const discardTask = (id: string) => DISCARD_TASK(new Request(`http://localhost/api/import-tasks/${id}`, { method: 'DELETE' }), params(id));
+
+    /** 校对模式下开始一个文字批次，返回批次与按草稿顺序排列的待校对任务 */
+    async function reviewBatch(text: string) {
+        await database.user.update({ where: { id: 'user-1' }, data: { confirmBeforeImport: true } });
+        const { batch } = await create({ source: 'text', text, targetSubjectId: 'math' });
+        expect((await start(batch.id, { version: batch.version, analysis: 'none' })).status).toBe(202);
+        return (await getBatch(batch.id)).batch;
+    }
+
+    it('校对阶段可以单独丢弃一道题：批次与其他题保留，其余题照常入库', async () => {
+        const { id, tasks } = await reviewBatch('1．计算 1 + 1。\n【答案】2\n\n2．计算 2 + 2。\n【答案】4\n\n3．计算 3 + 3。\n【答案】6');
+
+        const discarded = await discardTask(tasks[1].id);
+        expect(discarded.status).toBe(200);
+        expect(await discarded.json()).toEqual({ success: true, batchDeleted: false });
+
+        const { batch } = await getBatch(id);
+        expect(batch).toMatchObject({ status: 'started', phase: 'attention', counts: { total: 2, review: 2, saved: 0 } });
+        expect(batch.tasks.map((task: { id: string }) => task.id)).toEqual([tasks[0].id, tasks[2].id]);
+        expect(await database.errorItem.count()).toBe(0);
+
+        // 其余两题可以一次导入
+        const confirmAll = await CONFIRM_ALL(json({}), params(id));
+        expect((await confirmAll.json()).saved).toBe(2);
+        expect((await getBatch(id)).batch).toMatchObject({ phase: 'done', counts: { total: 2, saved: 2 } });
+    });
+
+    it('批内的题全部丢弃后批次一并删除，不留空批次', async () => {
+        const { id, tasks } = await reviewBatch('1．计算 1 + 1。\n【答案】2\n\n2．计算 2 + 2。\n【答案】4');
+
+        expect(await (await discardTask(tasks[0].id)).json()).toEqual({ success: true, batchDeleted: false });
+        expect(await (await discardTask(tasks[1].id)).json()).toEqual({ success: true, batchDeleted: true });
+        expect(await database.importBatch.count({ where: { id } })).toBe(0);
+        expect(await database.importTask.count({ where: { batchId: id } })).toBe(0);
+        expect((await GET_BATCH(new Request(`http://localhost/api/import-batches/${id}`), params(id))).status).toBe(404);
+        const list = await (await LIST()).json();
+        expect(list.batches).toEqual([]);
+        expect(list.tasks).toEqual([]);
+    });
+
+    it('批内还有已入库的题时，丢弃其余题后批次保留为导入历史', async () => {
+        const { id, tasks } = await reviewBatch('1．计算 1 + 1。\n【答案】2\n\n2．计算 2 + 2。\n【答案】4');
+        // 第一题先校对入库，第二题识别有误
+        const confirmed = await CONFIRM_TASK(json({ questionText: '校对后：计算 1 + 1。', answerText: '2', analysis: '1+1=2', subjectId: 'math' }), params(tasks[0].id));
+        expect(confirmed.status).toBe(201);
+
+        const discarded = await discardTask(tasks[1].id);
+        expect(discarded.status).toBe(200);
+        expect(await discarded.json()).toEqual({ success: true, batchDeleted: false });
+        expect((await getBatch(id)).batch).toMatchObject({ status: 'started', phase: 'done', counts: { total: 1, saved: 1 } });
+        expect(await database.errorItem.count({ where: { questionText: '校对后：计算 1 + 1。' } })).toBe(1);
+    });
+
+    it('批内有题正在保存：该题不能丢弃；丢弃别的题后批次保留', async () => {
+        const { id, tasks } = await reviewBatch('1．计算 1 + 1。\n【答案】2\n\n2．计算 2 + 2。\n【答案】4\n\n3．计算 3 + 3。\n【答案】6');
+        // 登记为「本进程正在执行」，保存中的任务才不会被当成中断
+        const release = register(tasks[0].id);
+        await database.importTask.update({ where: { id: tasks[0].id }, data: { status: 'saving' } });
+
+        const busy = await discardTask(tasks[0].id);
+        expect(busy.status).toBe(409);
+        expect((await busy.json()).message).toBe('IMPORT_TASK_BUSY');
+        expect(await database.importTask.count({ where: { id: tasks[0].id } })).toBe(1);
+
+        for (const task of tasks.slice(1)) expect((await discardTask(task.id)).status).toBe(200);
+        const { batch } = await getBatch(id);
+        expect(batch).toMatchObject({ phase: 'processing', counts: { total: 1, active: 1 } });
+        expect(await database.importBatch.count({ where: { id } })).toBe(1);
+        release();
+    });
+
+    it('丢弃解析中的题：识别结束后不写入任何记录，其他题照常入库', async () => {
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        mocks.reanswerQuestion.mockImplementation(async (questionText: string) => {
+            await gate;
+            return reanswer(questionText);
+        });
+        const { batch } = await create({ source: 'text', text: '1．计算 1 + 1。\n\n2．计算 2 + 2。', targetSubjectId: 'math' });
+        expect((await start(batch.id, { version: batch.version })).status).toBe(202);
+        // 等两题都进入识别后再丢弃第一题
+        await vi.waitFor(() => { expect(mocks.reanswerQuestion).toHaveBeenCalledTimes(2); });
+        const { batch: parsing } = await getBatch(batch.id);
+        expect(parsing.tasks.every((task: { status: string }) => task.status === 'analyzing')).toBe(true);
+
+        const discarded = await discardTask(parsing.tasks[0].id);
+        expect(discarded.status).toBe(200);
+        expect((await discarded.json()).batchDeleted).toBe(false);
+        release();
+        await waitForImportTaskForTest(parsing.tasks[0].id);
+        await waitForImportBatchTasksForTest(batch.id);
+
+        expect(await database.importTask.count({ where: { id: parsing.tasks[0].id } })).toBe(0);
+        expect(await database.errorItem.count()).toBe(1);
+        expect((await getBatch(batch.id)).batch).toMatchObject({ phase: 'done', counts: { total: 1, saved: 1 } });
+    });
+
+    it('不能丢弃他人批次里的题', async () => {
+        const { tasks } = await reviewBatch('1．计算 1 + 1。\n【答案】2\n\n2．计算 2 + 2。\n【答案】4');
+
+        asUser('user-2');
+        const notFound = await discardTask(tasks[0].id);
+        expect(notFound.status).toBe(404);
+        expect(await database.importTask.count({ where: { id: tasks[0].id } })).toBe(1);
     });
 });

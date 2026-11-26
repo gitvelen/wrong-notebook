@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { AlertCircle, CheckCircle2, Loader2, PencilLine, RotateCcw } from "lucide-react";
+import { AlertCircle, CheckCircle2, Loader2, PencilLine, RotateCcw, Trash2 } from "lucide-react";
 import { RegionThumbnail } from "@/components/import-batch/region-thumbnail";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -20,6 +20,8 @@ interface BatchProgressProps {
     onRetryFailed: () => void;
     onRetryOne: (task: ImportTaskSummary) => void;
     onConfirmAll: () => void;
+    /** 丢弃一道未入库的题（解析中、待校对、失败），不影响同批其他题 */
+    onDiscardOne?: (task: ImportTaskSummary) => void;
 }
 
 /** 各状态在流程中的估算位置（阶段估计，不是模型的真实进度） */
@@ -38,7 +40,7 @@ function StatusLine({ task }: { task: ImportTaskSummary }) {
 }
 
 /** 开始解析后的统一进度与逐题结果：成功、重复、待校对、失败；只重试失败的题 */
-export function BatchProgress({ batch, image, pages, busy, onRetryFailed, onRetryOne, onConfirmAll }: BatchProgressProps) {
+export function BatchProgress({ batch, image, pages, busy, onRetryFailed, onRetryOne, onConfirmAll, onDiscardOne }: BatchProgressProps) {
     const { t } = useLanguage();
     const questionNoOf = useQuestionNo();
     const { counts } = batch;
@@ -113,6 +115,12 @@ export function BatchProgress({ batch, image, pages, busy, onRetryFailed, onRetr
                                     {task.status === "failed" && (
                                         <Button type="button" size="sm" variant="outline" onClick={() => onRetryOne(task)} disabled={busy}>
                                             <RotateCcw className="mr-1 h-3 w-3" />{t.importTasks.retry}
+                                        </Button>
+                                    )}
+                                    {/* 与单题任务卡片同一规则：保存中和已入库的题不能丢弃 */}
+                                    {onDiscardOne && task.status !== "saving" && task.status !== "saved" && (
+                                        <Button type="button" size="sm" variant="ghost" className="text-destructive" onClick={() => onDiscardOne(task)} disabled={busy}>
+                                            <Trash2 className="mr-1 h-3 w-3" />{t.importTasks.discard}
                                         </Button>
                                     )}
                                 </div>

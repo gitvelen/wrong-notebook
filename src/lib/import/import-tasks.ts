@@ -35,7 +35,7 @@ import type {
 } from "@/lib/import/import-task-types";
 import { createLogger } from "@/lib/logger";
 import { parsedQuestionToSavePayload } from "@/lib/question/parsed-question-payload";
-import { serializeWrite } from "@/lib/db-write-queue";
+import { runSerializedTransaction, serializeWrite } from "@/lib/db-write-queue";
 import { prisma } from "@/lib/prisma";
 import { analyzeQuestionForUser, analyzeQuestionTextForUser, mapAnalysisError } from "@/lib/question/question-analysis";
 import { importSchema, saveQuestion } from "@/lib/question/question-save";
@@ -670,13 +670,24 @@ export async function markImportTaskRead(user: Pick<User, 'id'>, id: string): Pr
     return (await prisma.importTask.count({ where: { id, userId: user.id } })) > 0;
 }
 
-/** 丢弃任务；正在保存时不允许，避免已入库的结果失去记录 */
+/**
+ * 丢弃任务；正在保存时不允许，避免已入库的结果失去记录。
+ * 批内已经没有任务的批次一并删除（与到期处理空批次的规则一致）；已入库的错题不受影响。
+ */
 export async function discardImportTask(user: Pick<User, 'id'>, id: string): Promise<NextResponse> {
     const task = await findOwnTask(user, id);
     if (!task) return notFound('IMPORT_TASK_NOT_FOUND');
-    const deleted = await serializeWrite(() => prisma.importTask.deleteMany({ where: { id, userId: user.id, status: { not: 'saving' } } }));
-    if (deleted.count === 0) return createErrorResponse('IMPORT_TASK_BUSY', 409, ErrorCode.CONFLICT);
-    return NextResponse.json({ success: true });
+    // 删任务与删空批次在同一事务里：并发丢弃批内最后两题时，批次不会被漏删
+    const result = await runSerializedTransaction(async (tx) => {
+        const deleted = await tx.importTask.deleteMany({ where: { id, userId: user.id, status: { not: 'saving' } } });
+        if (deleted.count === 0) return null;
+        const batch = task.batchId
+            ? await tx.importBatch.deleteMany({ where: { id: task.batchId, userId: user.id, status: 'started', tasks: { none: {} } } })
+            : { count: 0 };
+        return { batchDeleted: batch.count > 0 };
+    });
+    if (!result) return createErrorResponse('IMPORT_TASK_BUSY', 409, ErrorCode.CONFLICT);
+    return NextResponse.json({ success: true, ...result });
 }
 
 function busyOrDone(task: TaskWithItem): NextResponse {
