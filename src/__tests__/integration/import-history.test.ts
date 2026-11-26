@@ -1,7 +1,7 @@
 // @vitest-environment node
 /**
- * 导入历史（真实 SQLite）：已保存的单题任务与全部入库的批次合并后按创建时间倒序分页，不重不漏；
- * 未完成的导入不出现；只能看到自己的记录
+ * 导入历史（真实 SQLite）：单题任务与多题批次（含没处理完的）合并后按创建时间倒序分页，不重不漏；
+ * 「识别任务」页列出的每一条都在其中；只能看到自己的记录
  */
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -30,6 +30,7 @@ vi.mock('@/lib/mastery', async (importOriginal) => ({
     scheduleMasteryEvaluation: vi.fn(),
 }));
 
+import { GET as LIST } from '@/app/api/import-tasks/route';
 import { GET as HISTORY } from '@/app/api/import-tasks/history/route';
 import { IMPORT_HISTORY_PAGE_SIZE } from '@/lib/import/import-history';
 
@@ -143,11 +144,13 @@ describe('导入历史', () => {
         expect(second.next).toBeNull();
     });
 
-    it('只列已完成的导入：待校对、失败、执行中的任务，未完成的批次和草稿批次不出现；批次内的题随批次显示', async () => {
+    it('没处理完的导入也列出，各自带着原状态：待校对、失败、执行中的任务，各阶段的批次；批次内的题随批次显示', async () => {
         await database.importBatch.createMany({ data: [
             startedBatch('batch-done', at(4000)),
             startedBatch('batch-open', at(3000), { mode: 'review' }),
             startedBatch('batch-draft', at(2000), { status: 'draft', startedAt: null }),
+            startedBatch('batch-split-failed', at(1600), { status: 'failed' }),
+            startedBatch('batch-splitting', at(1500), { status: 'splitting' }),
         ] });
         await database.importTask.createMany({ data: [
             savedTask('in-done-batch', at(4000), { batchId: 'batch-done' }),
@@ -160,10 +163,21 @@ describe('导入历史', () => {
         ] });
 
         const { page } = await history();
-        expect(page.tasks.map((task) => task.id)).toEqual(['standalone-saved']);
-        expect(page.batches.map((batch) => [batch.id, batch.phase])).toEqual([['batch-done', 'done']]);
+        expect(page.batches.map((batch) => [batch.id, batch.phase])).toEqual([
+            ['batch-done', 'done'], ['batch-open', 'attention'], ['batch-draft', 'draft'], ['batch-split-failed', 'failed'], ['batch-splitting', 'splitting'],
+        ]);
         expect(page.batches[0].counts).toMatchObject({ total: 1, saved: 1 });
+        // 同一毫秒的四条任务按编号倒序；批次里的题不单独列出
+        expect(page.tasks.map((task) => [task.id, task.status])).toEqual([
+            ['standalone-saved', 'saved'], ['standalone-review', 'review'], ['standalone-failed', 'failed'], ['standalone-analyzing', 'analyzing'],
+        ]);
         expect(page.next).toBeNull();
+
+        // 「识别任务」页列出的每一条都在导入历史里
+        const list = await (await LIST()).json() as { tasks: Array<{ id: string }>; batches: Array<{ id: string }> };
+        const historyIds = new Set([...page.tasks.map((task) => task.id), ...page.batches.map((batch) => batch.id)]);
+        expect(list.tasks.filter((task) => !historyIds.has(task.id))).toEqual([]);
+        expect(list.batches.filter((batch) => !historyIds.has(batch.id))).toEqual([]);
     });
 
     it('已保存任务的错题之后被删除，记录仍在，只是不再指向错题', async () => {

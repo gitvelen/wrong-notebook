@@ -1,6 +1,8 @@
 /**
- * 导入历史：当前用户已完成的识别导入，即已保存的单题任务与全部入库的多题批次，按创建时间倒序分页。
- * 这些记录长期保留，不随保留期删除（见 import-cleanup.ts）。
+ * 导入历史：当前用户的全部导入记录，按创建时间倒序分页，没处理完的也列出。
+ * 单独上传的识别任务不论状态都算一条；多题批次不论阶段（分题草稿、处理中、已完成）都算一条，
+ * 批次里的题随批次显示。因此「识别任务」页列出的每一条都能在这里找到。
+ * 已完成的记录长期保留，不随保留期删除（见 import-cleanup.ts）。
  */
 
 import "server-only";
@@ -39,15 +41,16 @@ export async function listImportHistory(user: Pick<User, "id">, before?: string)
         }
         : {};
     const [tasks, batches] = await Promise.all([
-        // 批次内的题随批次显示，不单独列出
+        // 单独上传的任务不论状态：待校对、失败、执行中的也列出；批次内的题随批次显示，不单独列出
         prisma.importTask.findMany({
-            where: { userId: user.id, status: "saved", batchId: null, ...olderThan },
+            where: { userId: user.id, batchId: null, ...olderThan },
             select: summarySelect,
             orderBy: [{ createdAt: "desc" }, { id: "desc" }],
             take: IMPORT_HISTORY_PAGE_SIZE + 1,
         }),
+        // 多题批次不论阶段：待确认分题、分题中、处理中和已完成的都列出
         prisma.importBatch.findMany({
-            where: { userId: user.id, status: "started", tasks: { every: { status: "saved" } }, ...olderThan },
+            where: { userId: user.id, ...olderThan },
             select: batchSelect,
             orderBy: [{ createdAt: "desc" }, { id: "desc" }],
             take: IMPORT_HISTORY_PAGE_SIZE + 1,

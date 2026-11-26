@@ -1634,7 +1634,7 @@ export const zh = {
             stageEstimate: "按阶段估算，不是精确进度",
             retentionHint: "待校对和失败的任务会一直保留到你处理；已保存的任务长期保留，可在「导入历史」中查看。",
             history: "导入历史",
-            historyDescription: "已保存的识别任务与全部入库的多题批次会一直保留在这里。",
+            historyDescription: "全部导入记录都在这里，包括还没处理完的：待校对或失败的题，以及没全部入库的批次。",
             historyEmpty: "还没有已完成的导入",
             historyLoadMore: "加载更早的记录",
             historyLoadFailed: "导入历史加载失败",

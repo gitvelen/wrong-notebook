@@ -1635,7 +1635,7 @@ export const en = {
             stageEstimate: "Stage estimate, not exact progress",
             retentionHint: "Drafts awaiting review and failed tasks are kept until you handle them; saved tasks are kept and listed in Import history.",
             history: "Import history",
-            historyDescription: "Saved recognition tasks and fully imported batches are kept here.",
+            historyDescription: "Every import is listed here, including unfinished ones: questions awaiting review or failed, and batches not fully imported.",
             historyEmpty: "No completed imports yet",
             historyLoadMore: "Load earlier records",
             historyLoadFailed: "Failed to load import history",

@@ -78,7 +78,7 @@ export function fetchImportTasks(): Promise<ImportTaskListResponse> {
     return apiClient.get<ImportTaskListResponse>("/api/import-tasks");
 }
 
-/** 导入历史的下一页；before 为上一页返回的 next，省略时从最新记录开始 */
+/** 导入历史的下一页（全部导入记录，含没处理完的）；before 为上一页返回的 next，省略时从最新记录开始 */
 export function fetchImportHistory(before?: string): Promise<ImportHistoryPage> {
     const query = before ? `?before=${encodeURIComponent(before)}` : "";
     return apiClient.get<ImportHistoryPage>(`/api/import-tasks/history${query}`);

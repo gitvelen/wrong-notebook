@@ -88,7 +88,7 @@ export interface ImportTaskListResponse {
  */
 export const SAVED_IMPORT_TASK_RETENTION_DAYS = 7;
 
-/** 导入历史的一页：已保存的单题任务与全部入库的批次，合并后按创建时间倒序；next 为下一页游标，没有更早的记录时为 null */
+/** 导入历史的一页：单独上传的识别任务与多题批次（含没处理完的），合并后按创建时间倒序；next 为下一页游标，没有更早的记录时为 null */
 export interface ImportHistoryPage {
     tasks: ImportTaskSummary[];
     batches: ImportBatchSummary[];

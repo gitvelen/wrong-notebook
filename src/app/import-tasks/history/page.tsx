@@ -30,17 +30,18 @@ function toEntries(page: ImportHistoryPage): HistoryEntry[] {
     ].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
 }
 
-/** 导入历史：已保存的识别任务与全部入库的多题批次，按时间倒序；点「加载更多」看更早的记录 */
+/** 导入历史：全部导入记录（含没处理完的），按时间倒序；点「加载更多」看更早的记录 */
 export default function ImportHistoryPage() {
     const { t } = useLanguage();
     usePageTitle(t.importTasks.history);
-    const actions = useImportTaskActions();
     const [entries, setEntries] = useState<HistoryEntry[]>([]);
     const [next, setNext] = useState<string | null>(null);
     const [loaded, setLoaded] = useState(false);
     const [failed, setFailed] = useState(false);
     const [attempt, setAttempt] = useState(0);
     const [loadingMore, setLoadingMore] = useState(false);
+    // 重试或丢弃后回到第一页重新加载
+    const actions = useImportTaskActions(() => setAttempt((current) => current + 1));
 
     // 首次请求放到 effect 的下一次 tick，与识别任务列表一致；attempt 变化时重新加载
     useEffect(() => {
@@ -104,7 +105,15 @@ export default function ImportHistoryPage() {
                             <li key={`${entry.kind}-${entry.id}`} data-testid="import-history-entry" data-kind={entry.kind}>
                                 {entry.kind === "batch"
                                     ? <ImportBatchCard batch={entry.batch} />
-                                    : <ImportTaskCard task={entry.task} onViewItem={() => actions.viewItem(entry.task)} />}
+                                    : (
+                                        <ImportTaskCard
+                                            task={entry.task}
+                                            onReview={() => actions.openReview(entry.task)}
+                                            onViewItem={() => actions.viewItem(entry.task)}
+                                            onRetry={() => void actions.retry(entry.task)}
+                                            onDiscard={() => void actions.discard(entry.task)}
+                                        />
+                                    )}
                             </li>
                         ))}
                     </ul>
