@@ -10,7 +10,8 @@
  *   状态迁移都用带条件的 updateMany 抢占，重复请求或重复确认不会重复入库。
  * - 服务重启后，执行中的任务按启动编号判断为已中断并标记失败（SERVER_RESTARTED），不会显示为仍在执行；
  *   多实例部署（Vercel）时按心跳超时判断。
- * - 待校对与失败的任务一直保留到用户处理或丢弃；已保存的任务保留 7 天，入库后清空图片（原图已在错题中）。
+ * - 待校对与失败的任务一直保留到用户处理或丢弃；已保存的任务长期保留为导入历史，
+ *   入库后清空图片并去掉识别结果里的配图（原图已在错题中），到期后不再提示未读（见 import-cleanup.ts）。
  */
 
 import "server-only";
@@ -28,6 +29,7 @@ import { describeQuestion } from "@/lib/background-tasks";
 import { getErrorMessage } from "@/lib/error-message";
 import { CLIENT_TIMING_KEYS, IMPORT_TASK_INTERRUPTED_ERROR } from "@/lib/import/import-task-types";
 import { purgeImportTasks } from "@/lib/import/import-cleanup";
+import { stripTaskFigures } from "@/lib/import/import-slim";
 import type {
     ImportTaskDetail, ImportTaskListResponse, ImportTaskMode, ImportTaskStatus, ImportTaskSummary, ImportTaskTimings,
 } from "@/lib/import/import-task-types";
@@ -295,6 +297,8 @@ async function saveTask(task: ImportTask, user: User, input: unknown): Promise<S
                     data: {
                         status: 'saved', errorItemId: saved.id, duplicate: saved.duplicate, error: null,
                         imageData: '', finishedAt: new Date(), readAt: null,
+                        // 入库后识别结果只用于列表摘要：去掉配图，任务记录长期保留
+                        result: stripTaskFigures(task.result),
                         timings: mergeTimings(task.timings, { server: { save: Date.now() - started } }),
                     },
                 });

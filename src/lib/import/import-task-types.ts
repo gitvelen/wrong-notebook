@@ -82,8 +82,18 @@ export interface ImportTaskListResponse {
     unreadCount: number;
 }
 
-/** 已保存的任务保留天数；待校对和失败的任务不会自动删除，需用户处理或丢弃 */
+/**
+ * 已保存记录的到期天数：到期后不再提示未读，并清掉批次保存的整页图；记录本身长期保留，可在导入历史中查看。
+ * 待校对和失败的任务不会自动处理，需用户处理或丢弃
+ */
 export const SAVED_IMPORT_TASK_RETENTION_DAYS = 7;
+
+/** 导入历史的一页：已保存的单题任务与全部入库的批次，合并后按创建时间倒序；next 为下一页游标，没有更早的记录时为 null */
+export interface ImportHistoryPage {
+    tasks: ImportTaskSummary[];
+    batches: ImportBatchSummary[];
+    next: string | null;
+}
 
 /** 服务重启（或执行中断）导致任务未完成时记录的错误码 */
 export const IMPORT_TASK_INTERRUPTED_ERROR = 'SERVER_RESTARTED';

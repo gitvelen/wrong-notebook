@@ -22,6 +22,7 @@ import type { QuestionSplitInput } from "@/lib/ai/question-split";
 import { createErrorResponse, ErrorCode, notFound, validationError } from "@/lib/api-errors";
 import { MAX_PAPER_LEVEL_LENGTH } from "@/lib/constants/paper-level";
 import { describeQuestion } from "@/lib/background-tasks";
+import { stripDraftImages } from "@/lib/import/import-slim";
 import { draftItemToParsed } from "@/lib/import/draft-to-parsed";
 import { getErrorMessage } from "@/lib/error-message";
 import { batchPhase, MAX_START_IMAGES_LENGTH } from "@/lib/import/import-batch-types";
@@ -142,14 +143,14 @@ const startSchema = z.object({
  * 批次读取默认不含整页图片（可能有几 MB）：状态轮询、列表与草稿保存都不从数据库读出原图，
  * 只有预览页明确取图（?include=image）或后台分题时才读取
  */
-const batchSelect = {
+export const batchSelect = {
     id: true, userId: true, clientRequestId: true, source: true, splitter: true, status: true, mode: true, language: true,
     subjectId: true, targetSubjectId: true, paperLevel: true, sourceText: true, imageInfo: true, draft: true, version: true,
     error: true, attempts: true, runnerId: true, heartbeatAt: true, readAt: true, startedAt: true, finishedAt: true,
     createdAt: true, updatedAt: true,
     tasks: { select: summarySelect },
 } satisfies Prisma.ImportBatchSelect;
-type BatchWithTasks = Prisma.ImportBatchGetPayload<{ select: typeof batchSelect }> & { imageData?: string };
+export type BatchWithTasks = Prisma.ImportBatchGetPayload<{ select: typeof batchSelect }> & { imageData?: string };
 
 function parseDraft(raw: string | null): BatchDraft | null {
     if (!raw) return null;
@@ -172,7 +173,7 @@ function countTasks(tasks: ImportTaskSummary[]): ImportBatchCounts {
     };
 }
 
-function toBatchSummary(batch: BatchWithTasks): { summary: ImportBatchSummary; draft: BatchDraft | null; tasks: ImportTaskSummary[] } {
+export function toBatchSummary(batch: BatchWithTasks): { summary: ImportBatchSummary; draft: BatchDraft | null; tasks: ImportTaskSummary[] } {
     const draft = parseDraft(batch.draft);
     const order = new Map((draft?.items ?? []).map((item, index) => [item.key, index]));
     const tasks = batch.tasks.map(toSummary)
@@ -583,7 +584,8 @@ export async function startImportBatch(user: User, id: string, raw: unknown): Pr
         await runSerializedTransaction(async (tx) => {
             const claimed = await tx.importBatch.updateMany({
                 where: { id, userId: user.id, status: 'draft', version: parsed.data.version },
-                data: { status: 'started', mode, startedAt: new Date(), readAt: new Date(), error: null },
+                // 各题的原图已复制进任务（从内存中的草稿读取）：存回的草稿去掉原图，之后不再使用
+                data: { status: 'started', mode, startedAt: new Date(), readAt: new Date(), error: null, draft: stripDraftImages(batch.draft) ?? undefined },
             });
             if (claimed.count === 0) throw new Error('IMPORT_BATCH_ALREADY_CLAIMED');
             const now = new Date();
@@ -679,7 +681,8 @@ async function startWithDraftResults(
         await runSerializedTransaction(async (tx) => {
             const claimed = await tx.importBatch.updateMany({
                 where: { id: batch.id, userId: user.id, status: 'draft', version: batch.version },
-                data: { status: 'started', mode, startedAt: new Date(), readAt: new Date(), error: null },
+                // 各题的原图已复制进任务（从内存中的草稿读取）：存回的草稿去掉原图，之后不再使用
+                data: { status: 'started', mode, startedAt: new Date(), readAt: new Date(), error: null, draft: stripDraftImages(batch.draft) ?? undefined },
             });
             if (claimed.count === 0) throw new Error('IMPORT_BATCH_ALREADY_CLAIMED');
             const now = new Date();

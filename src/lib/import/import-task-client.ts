@@ -3,7 +3,7 @@
  */
 import { apiClient } from "@/lib/api-client";
 import type {
-    ClientTimingKey, ImportImageInfo, ImportTaskDetail, ImportTaskListResponse, ImportTaskSummary,
+    ClientTimingKey, ImportHistoryPage, ImportImageInfo, ImportTaskDetail, ImportTaskListResponse, ImportTaskSummary,
 } from "@/lib/import/import-task-types";
 
 /** 任务列表变化（新建、确认、重试、丢弃）时广播，入口与列表页立即刷新 */
@@ -76,6 +76,12 @@ export async function fetchImportTask(id: string, options: { image?: boolean } =
 
 export function fetchImportTasks(): Promise<ImportTaskListResponse> {
     return apiClient.get<ImportTaskListResponse>("/api/import-tasks");
+}
+
+/** 导入历史的下一页；before 为上一页返回的 next，省略时从最新记录开始 */
+export function fetchImportHistory(before?: string): Promise<ImportHistoryPage> {
+    const query = before ? `?before=${encodeURIComponent(before)}` : "";
+    return apiClient.get<ImportHistoryPage>(`/api/import-tasks/history${query}`);
 }
 
 export interface ConfirmImportTaskResponse {

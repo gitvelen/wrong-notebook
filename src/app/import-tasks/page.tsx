@@ -24,7 +24,16 @@ export default function ImportTasksPage() {
 
     return (
         <main className="mx-auto max-w-3xl space-y-4 px-4 py-6 md:px-8 md:py-8">
-            <PageHeader backHref="/" title={t.importTasks.title} description={t.importTasks.description} />
+            <PageHeader
+                backHref="/"
+                title={t.importTasks.title}
+                description={t.importTasks.description}
+                actions={(
+                    <Button asChild variant="outline" size="sm">
+                        <Link href="/import-tasks/history">{t.importTasks.history}</Link>
+                    </Button>
+                )}
+            />
             {!data ? (
                 <PageLoading />
             ) : data.tasks.length === 0 && !data.batches?.length ? (

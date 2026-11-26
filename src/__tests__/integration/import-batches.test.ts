@@ -849,7 +849,7 @@ describe('分题预览中的 AI 修正文字', () => {
 describe('批次生命周期', () => {
     const DAY = 24 * 60 * 60 * 1000;
 
-    it('批次中超过保留期的已保存题按自身结束时间清理，待校对题与批次保留，错题不受影响；独立任务按自身保留期清理', async () => {
+    it('超过保留期的已保存题与批次保留为导入历史，只是不再提示未读；待校对题与错题不受影响', async () => {
         const item = await database.errorItem.create({ data: { userId: 'user-1', subjectId: 'math', questionText: '很早入库的题', originalImageUrl: '' } });
         const old = new Date(Date.now() - 10 * DAY);
         await database.importBatch.create({ data: { id: 'batch-long-draft', userId: 'user-1', source: 'text', splitter: 'local', status: 'started', mode: 'review', startedAt: old, createdAt: old } });
@@ -859,16 +859,21 @@ describe('批次生命周期', () => {
             { id: 'old-standalone', userId: 'user-1', mode: 'auto', status: 'saved', imageData: '', finishedAt: old, createdAt: old },
         ] });
         const list = await (await LIST()).json();
-        expect(list.batches.find((batch: { id: string }) => batch.id === 'batch-long-draft')).toMatchObject({ counts: { total: 1, saved: 0, review: 1 } });
-        expect(await database.importTask.count({ where: { id: 'old-saved-in-batch' } })).toBe(0);
-        expect(await database.importTask.count({ where: { id: 'old-standalone' } })).toBe(0);
+        expect(list.batches.find((batch: { id: string }) => batch.id === 'batch-long-draft')).toMatchObject({ counts: { total: 2, saved: 1, review: 1 } });
+        // 到期的已保存题不再提示未读，待校对题照常提示
+        expect(list.tasks.find((task: { id: string }) => task.id === 'old-standalone')).toMatchObject({ status: 'saved', unread: false });
+        expect(list.unreadCount).toBe(1);
+        expect(await database.importTask.findUnique({ where: { id: 'old-saved-in-batch' } })).toMatchObject({ status: 'saved', readAt: expect.any(Date) });
+        expect(await database.importTask.findUnique({ where: { id: 'pending-in-batch' } })).toMatchObject({ status: 'review', readAt: null });
         expect(await database.errorItem.count({ where: { id: item.id } })).toBe(1);
 
-        // 最后一道题也入库并超过保留期后，批次连同其任务一起清理，错题保留
+        // 最后一道题也入库并超过保留期后，批次连同任务一起保留
         await database.importTask.update({ where: { id: 'pending-in-batch' }, data: { status: 'saved', finishedAt: old } });
-        await LIST();
-        expect(await database.importBatch.count({ where: { id: 'batch-long-draft' } })).toBe(0);
-        expect(await database.importTask.count({ where: { batchId: 'batch-long-draft' } })).toBe(0);
+        const done = await (await LIST()).json();
+        expect(done.batches.find((batch: { id: string }) => batch.id === 'batch-long-draft')).toMatchObject({ phase: 'done', unread: false, counts: { total: 2, saved: 2, review: 0 } });
+        expect(await database.importBatch.count({ where: { id: 'batch-long-draft' } })).toBe(1);
+        expect(await database.importTask.count({ where: { batchId: 'batch-long-draft' } })).toBe(2);
+        expect(await database.importTask.count({ where: { id: 'old-standalone' } })).toBe(1);
         expect(await database.errorItem.count({ where: { id: item.id } })).toBe(1);
     });
 
@@ -1331,6 +1336,12 @@ describe('按原样入库（analysis=none）', () => {
         expect(items[1].originalImageUrl).toBe('');
         expect(mocks.reanswerQuestion).not.toHaveBeenCalled();
         expect(await database.aiUsage.count()).toBe(0);
+        // 原图已随题目入库：开始解析后草稿里不再保留原图，题干等其他字段不变
+        const draft = JSON.parse((await database.importBatch.findUniqueOrThrow({ where: { id: batch.id } })).draft ?? 'null');
+        expect(draft.items.map((item: { image: string | null; text: string }) => [item.text, item.image])).toEqual([
+            ['1．如图，求面积。', null],
+            ['2．计算 1+1。', null],
+        ]);
     });
 
     it('ai 模式带 image 的题：按图片识别，inputText 作为参考文字，按 analyze 计额度（T18）', async () => {

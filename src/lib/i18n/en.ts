@@ -1633,7 +1633,12 @@ export const en = {
             createdAt: "Uploaded {time}",
             attempts: "Attempt {count}",
             stageEstimate: "Stage estimate, not exact progress",
-            retentionHint: "Drafts awaiting review and failed tasks are kept until you handle them; saved tasks are kept for 7 days.",
+            retentionHint: "Drafts awaiting review and failed tasks are kept until you handle them; saved tasks are kept and listed in Import history.",
+            history: "Import history",
+            historyDescription: "Saved recognition tasks and fully imported batches are kept here.",
+            historyEmpty: "No completed imports yet",
+            historyLoadMore: "Load earlier records",
+            historyLoadFailed: "Failed to load import history",
             status: {
                 analyzing: "Recognizing",
                 review: "Ready for review",

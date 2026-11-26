@@ -223,6 +223,19 @@ describe('识别导入任务', () => {
         expect(await database.practiceRecord.count({ where: { source: 'duplicate_import' } })).toBe(1);
     });
 
+    it('入库后任务长期保留：识别结果去掉配图，列表摘要仍有题干，错题里的配图不受影响', async () => {
+        const figureSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="5" height="5"/></svg>';
+        mocks.analyzeImage.mockResolvedValueOnce({ ...parsed('带配图的题'), hasFigure: true, figureSvg, figureImage: 'data:image/png;base64,QUJD' });
+        const { task } = await create({ mode: 'auto' });
+        await waitForImportTaskForTest(task.id);
+
+        const stored = await database.importTask.findUniqueOrThrow({ where: { id: task.id } });
+        expect(stored).toMatchObject({ status: 'saved', imageData: '' });
+        expect(JSON.parse(stored.result ?? 'null')).toMatchObject({ questionText: '带配图的题', figureSvg: null, figureImage: null });
+        expect(await database.errorItem.findUniqueOrThrow({ where: { id: stored.errorItemId! } })).toMatchObject({ figureSvg, questionText: '带配图的题' });
+        expect((await (await LIST()).json()).tasks[0]).toMatchObject({ id: task.id, status: 'saved', excerpt: '带配图的题' });
+    });
+
     it('批量框选强制直接入库，即使开启了人工确认', async () => {
         const { task } = await create({ mode: 'auto', targetSubjectId: 'physics' });
         await waitForImportTaskForTest(task.id);
@@ -339,7 +352,7 @@ describe('识别导入任务', () => {
         expect((await getTask(task.id)).response.status).toBe(404);
     });
 
-    it('待校对任务不会按 30 分钟过期，已保存任务超过保留期后清理', async () => {
+    it('待校对任务不会按 30 分钟过期；已保存任务超过保留期后保留为导入历史，只是不再提示未读', async () => {
         const review = await create();
         await waitForImportTaskForTest(review.task.id);
         const saved = await create();
@@ -347,8 +360,10 @@ describe('识别导入任务', () => {
         await confirm(saved.task.id);
         const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
         await database.importTask.updateMany({ data: { createdAt: old, finishedAt: old } });
-        const ids = (await (await LIST()).json()).tasks.map((task: { id: string }) => task.id);
-        expect(ids).toEqual([review.task.id]);
+        const list = await (await LIST()).json();
+        expect(list.tasks.map((task: { id: string }) => task.id).sort()).toEqual([review.task.id, saved.task.id].sort());
+        expect(list.tasks.find((task: { id: string }) => task.id === saved.task.id)).toMatchObject({ status: 'saved', unread: false });
+        expect(list.tasks.find((task: { id: string }) => task.id === review.task.id)).toMatchObject({ status: 'review', unread: true });
     });
 
     it('拒绝非图片或非法的上传内容', async () => {
