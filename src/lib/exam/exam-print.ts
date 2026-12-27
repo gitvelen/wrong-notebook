@@ -11,6 +11,8 @@ export const EXAM_PRINT_CSS = `
 .exam-sheet .exam-question { break-inside: avoid; page-break-inside: avoid; padding: 12px 0; border-bottom: 1px dashed #ccc; }
 .exam-sheet .exam-question-head { display: flex; justify-content: space-between; gap: 12px; font-weight: 600; }
 .exam-sheet .exam-source { font-family: ui-monospace, Menlo, monospace; font-weight: 400; font-size: 12px; color: #666; white-space: nowrap; }
+.exam-sheet .exam-qr-marker { width: 48px; height: 48px; flex: none; align-self: center; }
+@media print { .exam-sheet .exam-qr-marker { width: 48px; height: 48px; } }
 .exam-sheet .exam-answer-space { min-height: 0; }
 .exam-sheet .exam-answer-key { break-before: page; page-break-before: always; padding-top: 8px; }
 .exam-sheet .exam-answer-key h2 { text-align: center; font-size: 18px; margin: 0 0 12px; }
@@ -32,15 +34,21 @@ function escapeHtml(value: string): string {
     return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!));
 }
 
-/** 将页面上已渲染好的试卷 HTML 包装成可离线打开的独立文档 */
-export function buildExamHtmlDocument(title: string, bodyHtml: string, lang: string = 'zh-CN'): string {
+/**
+ * 将页面上已渲染好的试卷 HTML 包装成可离线打开的独立文档。
+ * katexCss 提供时内嵌样式与字体（含 MathML 的公式只显示一层）；缺省回退外链 CDN 样式。
+ */
+export function buildExamHtmlDocument(title: string, bodyHtml: string, lang: string = 'zh-CN', katexCss?: string): string {
+    const katexStyle = katexCss
+        ? `<style>${katexCss}</style>`
+        : `<link rel="stylesheet" href="${KATEX_CSS_URL}">`;
     return `<!doctype html>
 <html lang="${escapeHtml(lang)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title>
-<link rel="stylesheet" href="${KATEX_CSS_URL}">
+${katexStyle}
 <style>body { margin: 0; background: #fff; }${EXAM_PRINT_CSS}</style>
 </head>
 <body>

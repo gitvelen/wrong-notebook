@@ -2,17 +2,20 @@ import { NextResponse } from "next/server"
 import { hash } from "bcryptjs"
 import { prisma } from "@/lib/prisma"
 import { z } from "zod"
-import { tooManyRequests, validationError } from "@/lib/api-errors"
+import { conflict, tooManyRequests, validationError } from "@/lib/api-errors"
 import { getAppConfig } from "@/lib/config"
 import { getClientIp, registerIpLimiter } from "@/lib/rate-limit"
 
 const userSchema = z.object({
     // 支持标准邮箱和本地邮箱（如 user@localhost）
     email: z.string().trim().toLowerCase().max(254).regex(/^[^\s@]+@[^\s@]+$/, "Invalid email format"),
-    password: z.string().min(6),
+    password: z.string().min(6).max(128),
     name: z.string().trim().min(1).max(100),
-    educationStage: z.string().optional(),
-    enrollmentYear: z.number().optional(),
+    educationStage: z.preprocess(
+        (val) => (val === '' ? undefined : val),
+        z.enum(["primary", "junior_high", "senior_high", "university"]).optional()
+    ),
+    enrollmentYear: z.number().int().min(1990).max(2100).optional(),
 })
 
 export async function POST(req: Request) {
@@ -50,7 +53,7 @@ export async function POST(req: Request) {
             )
         }
 
-        const hashedPassword = await hash(password, 10)
+        const hashedPassword = await hash(password, 12)
         const newUser = await prisma.user.create({
             data: {
                 email,
@@ -70,6 +73,10 @@ export async function POST(req: Request) {
     } catch (error) {
         if (error instanceof z.ZodError) {
             return validationError("Invalid registration data", error.issues);
+        }
+        // 并发注册同一邮箱时 findUnique 可能都返回空，create 撞唯一约束应返回 409 而非 500
+        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') {
+            return conflict("User with this email already exists");
         }
         return NextResponse.json(
             { user: null, message: "Something went wrong" },

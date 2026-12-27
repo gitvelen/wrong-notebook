@@ -17,7 +17,19 @@ const mocks = vi.hoisted(() => ({
         create: vi.fn(),
         update: vi.fn(),
         delete: vi.fn(),
+        deleteMany: vi.fn(),
     },
+    mockPrismaErrorItem: {
+        findMany: vi.fn(),
+        groupBy: vi.fn(),
+    },
+    mockPrismaPracticeRecord: {
+        findMany: vi.fn(),
+    },
+    mockPrismaNotebookShare: {
+        findMany: vi.fn(),
+    },
+
     mockSession: {
         user: {
             email: 'user@example.com',
@@ -32,6 +44,9 @@ vi.mock('@/lib/prisma', () => ({
     prisma: {
         user: mocks.mockPrismaUser,
         subject: mocks.mockPrismaSubject,
+        errorItem: mocks.mockPrismaErrorItem,
+        practiceRecord: mocks.mockPrismaPracticeRecord,
+        notebookShare: mocks.mockPrismaNotebookShare,
     },
 }));
 
@@ -60,14 +75,18 @@ describe('/api/notebooks', () => {
         vi.clearAllMocks();
         mocks.mockPrismaUser.findUnique.mockResolvedValue(mockUser);
         mocks.mockPrismaUser.findFirst.mockResolvedValue(mockUser);
+        mocks.mockPrismaErrorItem.findMany.mockResolvedValue([]);
+        mocks.mockPrismaErrorItem.groupBy.mockResolvedValue([]);
+        mocks.mockPrismaPracticeRecord.findMany.mockResolvedValue([]);
+        mocks.mockPrismaNotebookShare.findMany.mockResolvedValue([]);
         vi.mocked(getServerSession).mockResolvedValue(mocks.mockSession);
     });
 
     describe('GET /api/notebooks (获取所有错题本)', () => {
         it('应该返回用户的所有错题本', async () => {
             const notebooks = [
-                { id: 'nb-1', name: '数学', userId: 'user-123', _count: { errorItems: 5 } },
-                { id: 'nb-2', name: '英语', userId: 'user-123', _count: { errorItems: 3 } },
+                { id: 'nb-1', name: '数学', userId: 'user-123', _count: { errorItems: 5 }, user: { name: 'Test User', email: 'user@example.com' }, shares: [] },
+                { id: 'nb-2', name: '英语', userId: 'user-123', _count: { errorItems: 3 }, user: { name: 'Test User', email: 'user@example.com' }, shares: [] },
             ];
             mocks.mockPrismaSubject.findMany.mockResolvedValue(notebooks);
 
@@ -85,8 +104,8 @@ describe('/api/notebooks', () => {
             mocks.mockPrismaSubject.findMany
                 .mockResolvedValueOnce([])
                 .mockResolvedValueOnce([
-                    { id: 'nb-1', name: '数学', userId: 'user-123', _count: { errorItems: 0 } },
-                    { id: 'nb-2', name: '英语', userId: 'user-123', _count: { errorItems: 0 } },
+                    { id: 'nb-1', name: '数学', userId: 'user-123', _count: { errorItems: 0 }, user: { name: 'Test User', email: 'user@example.com' }, shares: [] },
+                    { id: 'nb-2', name: '英语', userId: 'user-123', _count: { errorItems: 0 }, user: { name: 'Test User', email: 'user@example.com' }, shares: [] },
                 ]);
             mocks.mockPrismaSubject.create.mockResolvedValue({});
 
@@ -284,6 +303,8 @@ describe('/api/notebooks', () => {
                 name: '数学',
                 userId: 'user-123',
                 _count: { errorItems: 10 },
+                user: { name: 'Test User', email: 'user@example.com' },
+                shares: [],
             };
             mocks.mockPrismaSubject.findUnique.mockResolvedValue(notebook);
 
@@ -312,6 +333,8 @@ describe('/api/notebooks', () => {
                 id: 'nb-1',
                 name: '数学',
                 userId: 'other-user-id', // 不同的用户
+                user: { name: 'Other', email: 'other@example.com' },
+                shares: [],
             };
             mocks.mockPrismaSubject.findUnique.mockResolvedValue(notebook);
 
@@ -421,7 +444,7 @@ expect(response.status).toBe(200);
                 _count: { errorItems: 0 }, // 没有错题
             };
             mocks.mockPrismaSubject.findUnique.mockResolvedValue(notebook);
-            mocks.mockPrismaSubject.delete.mockResolvedValue(notebook);
+            mocks.mockPrismaSubject.deleteMany.mockResolvedValue({ count: 1 });
 
             const request = new Request('http://localhost/api/notebooks/nb-1', {
                 method: 'DELETE',
@@ -432,7 +455,9 @@ expect(response.status).toBe(200);
 
             expect(response.status).toBe(200);
             expect(data.message).toBe('Notebook deleted successfully');
-            expect(mocks.mockPrismaSubject.delete).toHaveBeenCalledWith({ where: { id: 'nb-1' } });
+            expect(mocks.mockPrismaSubject.deleteMany).toHaveBeenCalledWith({
+                where: { id: 'nb-1', userId: 'user-123', errorItems: { none: {} } },
+            });
         });
 
         it('应该拒绝删除包含错题的错题本', async () => {
@@ -453,7 +478,32 @@ expect(response.status).toBe(200);
 
             expect(response.status).toBe(400);
             expect(data.message).toContain('Cannot delete notebook with error items');
-            expect(mocks.mockPrismaSubject.delete).not.toHaveBeenCalled();
+            expect(mocks.mockPrismaSubject.deleteMany).not.toHaveBeenCalled();
+        });
+
+        it('校验后并发写入错题时返回 400，不静默级联删除', async () => {
+            const emptyNotebook = {
+                id: 'nb-1',
+                name: '数学',
+                userId: 'user-123',
+                _count: { errorItems: 0 },
+            };
+            const racedNotebook = {
+                ...emptyNotebook,
+                _count: { errorItems: 1 },
+            };
+            // 首次查询为空，写条件删除时已有人写入错题（count 0），复查发现 1 道题
+            mocks.mockPrismaSubject.findUnique
+                .mockResolvedValueOnce(emptyNotebook)
+                .mockResolvedValueOnce(racedNotebook);
+            mocks.mockPrismaSubject.deleteMany.mockResolvedValue({ count: 0 });
+
+            const request = new Request('http://localhost/api/notebooks/nb-1', { method: 'DELETE' });
+            const response = await DELETE(request, { params: Promise.resolve({ id: 'nb-1' }) });
+            const data = await response.json();
+
+            expect(response.status).toBe(400);
+            expect(data.message).toContain('Cannot delete notebook with error items');
         });
 
         it('应该返回 404 当错题本不存在', async () => {
@@ -487,8 +537,8 @@ expect(response.status).toBe(200);
             const data = await response.json();
 
             expect(response.status).toBe(403);
-            expect(data.message).toContain('Not authorized');
-            expect(mocks.mockPrismaSubject.delete).not.toHaveBeenCalled();
+            expect(data.message).toContain('Only the owner or an administrator');
+            expect(mocks.mockPrismaSubject.deleteMany).not.toHaveBeenCalled();
         });
     });
 });

@@ -10,6 +10,7 @@ const source = resolve('prisma');
 const groupMigration = '20261031195209_add_paper_group';
 const scaleMigration = '20261031204515_add_question_figure_scale';
 const relationMigration = '20261101000000_add_paper_group_relation';
+const bankNameMigration = '20261210000000_question_bank_name_unique';
 const migrations = readdirSync(join(source, 'migrations'), { withFileTypes: true })
     .filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
 const relatedTables = ['User', 'Subject', 'KnowledgeTag', '_ErrorItemToKnowledgeTag', 'ReviewSchedule', 'PracticeRecord', 'ExamPaper', 'ExamQuestion'];
@@ -78,9 +79,53 @@ function expectConstraints() {
     expect(database!.prepare('PRAGMA foreign_key_list("ErrorItem")').all())
         .toContainEqual(expect.objectContaining({ table: 'PaperGroup', from: 'paperLevel', on_delete: 'SET NULL' }));
     expect(database!.prepare('PRAGMA index_list("ErrorItem")').all().map((index) => index.name))
-        .toEqual(expect.arrayContaining(['ErrorItem_shortId_key', 'ErrorItem_userId_createdAt_idx', 'ErrorItem_subjectId_idx']));
+        .toEqual(expect.arrayContaining([
+            'ErrorItem_shortId_key',
+            'ErrorItem_userId_createdAt_idx',
+            'ErrorItem_subjectId_createdAt_idx',
+            'ErrorItem_userId_subjectId_createdAt_idx',
+            'ErrorItem_userId_paperLevel_createdAt_idx',
+            'ErrorItem_userId_questionType_createdAt_idx',
+            'ErrorItem_paperLevel_idx',
+            'ErrorItem_userId_masteryEvaluatedAt_idx',
+            'ErrorItem_createdAt_idx',
+        ]));
+    expect(database!.prepare('PRAGMA index_list("KnowledgeTag")').all().map((index) => index.name))
+        .toEqual(expect.arrayContaining([
+            'KnowledgeTag_name_idx',
+            'KnowledgeTag_subject_tagSet_isSystem_idx',
+            'KnowledgeTag_userId_idx',
+        ]));
+    expect(database!.prepare('PRAGMA index_list("BankQuestion")').all().map((index) => index.name))
+        .toContain('BankQuestion_bankId_createdAt_idx');
+    expect(database!.prepare('PRAGMA index_list("AiUsage")').all().map((index) => index.name))
+        .toContain('AiUsage_createdAt_idx');
     expect(database!.prepare('PRAGMA index_list("PaperGroup")').all().map((index) => index.name))
         .toEqual(expect.arrayContaining(['PaperGroup_userId_key_key', 'PaperGroup_userId_name_key', 'PaperGroup_userId_order_idx']));
+    // 删除错题置空试卷外键时按 errorItemId 定位，不再全表扫描
+    expect(database!.prepare('PRAGMA index_list("ExamQuestion")').all().map((index) => index.name))
+        .toContain('ExamQuestion_errorItemId_idx');
+    // AiDailyUsage 只保留唯一索引；AiCompletion 保留按创建时间清理用的索引
+    expect(database!.prepare('PRAGMA index_list("AiDailyUsage")').all().map((index) => index.name))
+        .not.toContain('AiDailyUsage_userId_day_idx');
+    expect(database!.prepare('PRAGMA index_list("AiCompletion")').all().map((index) => index.name))
+        .toContain('AiCompletion_createdAt_idx');
+    // 共享错题本按 subjectId + createdAt DESC 查询时命中复合索引，无临时排序
+    const plan = database!.prepare('EXPLAIN QUERY PLAN SELECT id FROM "ErrorItem" WHERE "subjectId" = ? ORDER BY "createdAt" DESC')
+        .all('math') as { detail: string }[];
+    expect(plan.map((row) => row.detail).join('\n')).not.toContain('USE TEMP B-TREE FOR ORDER BY');
+    // 掌握度评估队列、题库分页与标签筛选均命中新增索引
+    const plans = [
+        ['SELECT id FROM "ErrorItem" WHERE "userId" = ? AND "masteryEvaluatedAt" IS NOT NULL ORDER BY "masteryEvaluatedAt"', ['user-1']],
+        ['SELECT id FROM "BankQuestion" WHERE "bankId" = ? ORDER BY "createdAt"', ['bank-1']],
+        ['SELECT id FROM "KnowledgeTag" WHERE "subject" = ? AND "tagSet" = ? AND "isSystem" = 1', ['math', 'default']],
+    ] as const;
+    for (const [sql, params] of plans) {
+        const detail = (database!.prepare('EXPLAIN QUERY PLAN ' + sql).all(...params) as { detail: string }[])
+            .map((row) => row.detail).join('\n');
+        expect(detail).toContain('USING');
+        expect(detail).not.toContain('USE TEMP B-TREE FOR ORDER BY');
+    }
 }
 
 beforeEach(() => {
@@ -115,6 +160,9 @@ describe('真实 Prisma 数据库迁移', () => {
                 expect.objectContaining({ name: 'figureScale', dflt_value: '100' }),
                 expect.objectContaining({ name: 'figureAlign', dflt_value: "'center'" }),
                 expect.objectContaining({ name: 'answerSpacePx', notnull: 0, dflt_value: null }),
+                expect.objectContaining({ name: 'bankQuestionId', notnull: 0, dflt_value: null }),
+                expect.objectContaining({ name: 'printRegions', notnull: 0, dflt_value: null }),
+                expect.objectContaining({ name: 'qrMarkers', notnull: 0, dflt_value: null }),
             ]));
         closeDatabase();
 
@@ -141,11 +189,11 @@ describe('真实 Prisma 数据库迁移', () => {
         }
         const beforeRelated = relatedTables.map((table) => rows(table).map((row) => {
             // 新增的用户偏好列：旧用户升级后按默认值补齐；AI 数据授权仍为空，识别默认改为先人工核对
-            if (table === 'User') return { ...row, aiDataConsentAt: row.aiDataConsentAt ?? null, confirmBeforeImport: 1, errorItemSeq: 999 + (seqCounts.get(String(row.id)) ?? 0), mobileNavFourth: row.mobileNavFourth ?? 'exams' };
+            if (table === 'User') return { ...row, aiDataConsentAt: row.aiDataConsentAt ?? null, confirmBeforeImport: 1, errorItemSeq: 999 + (seqCounts.get(String(row.id)) ?? 0), mobileNavFourth: row.mobileNavFourth ?? 'exams', adminOwnNotebookEnabled: 1 };
             if (table === 'Subject' || table === 'KnowledgeTag') return { ...row, tagSet: row.tagSet ?? 'default' };
-            if (table === 'ExamQuestion') return { ...row, figureImage: null, figureSource: 'svg', figureScale: row.figureScale ?? 100, figureAlign: row.figureAlign ?? 'center', answerSpacePx: null, score: null, questionType: null };
+            if (table === 'ExamQuestion') return { ...row, bankQuestionId: null, mode: null, difficulty: null, figureImage: null, figureUploadImage: null, figureSource: 'svg', figureScale: row.figureScale ?? 100, figureAlign: row.figureAlign ?? 'center', answerSpacePx: null, score: null, questionType: null, printRegions: null, qrMarkers: null };
             if (table === 'ExamPaper') return { ...row, mode: row.mode ?? 'generate', groupByType: row.groupByType ?? 0 };
-            if (table === 'PracticeRecord') return { ...row, practiceQuestionId: null };
+            if (table === 'PracticeRecord') return { ...row, practiceQuestionId: null, subResults: null, score: null };
             return row;
         }));
         closeDatabase();
@@ -159,7 +207,8 @@ describe('真实 Prisma 数据库迁移', () => {
             const group = groups.find((entry) => entry.userId === item.userId && entry.key === item.paperLevel);
             expect(rows('ErrorItem').find((entry) => entry.id === item.id)).toEqual({
                 ...item, paperLevel: group?.id ?? null, figureScale: hasScale ? 65 : 100, figureAlign: 'center', answerSpacePx: null,
-                figureImage: null, figureSource: 'svg', seqNo: expectedSeqNo.get(String(item.id)),
+                figureImage: null, figureUploadImage: null, figureSource: 'svg', analysisFigureSvg: null, seqNo: expectedSeqNo.get(String(item.id)),
+                subQuestions: null, normalizedHash: null, normalizedLength: null, nextReviewAt: null, reviewStage: null, reviewTimeZone: null,
             });
         }
         expect(relatedTables.map(rows)).toEqual(beforeRelated);
@@ -176,6 +225,37 @@ describe('真实 Prisma 数据库迁移', () => {
         expect(relatedTables.map(rows)).toEqual(beforeRelated);
     }, 120000);
 
+    it('题库名称唯一约束迁移兼容历史重名并保留题目', () => {
+        deploy(migrations.filter((name) => name < bankNameMigration));
+        openDatabase();
+        database!.exec(`
+            INSERT INTO "QuestionBank" (id, name, stage, questionCount, createdAt, updatedAt) VALUES
+                ('bank-old', '同名题库', 'primary', 1, '2026-10-01', '2026-10-01'),
+                ('bank-new', '同名题库', 'primary', 1, '2026-10-02', '2026-10-02');
+            INSERT INTO "BankQuestion" (id, bankId, stage, text) VALUES
+                ('q-old', 'bank-old', 'primary', '旧题目'),
+                ('q-new', 'bank-new', 'primary', '新题目');
+        `);
+        closeDatabase();
+
+        deploy();
+        openDatabase();
+
+        expect(database!.prepare('PRAGMA index_list("QuestionBank")').all().map((index) => index.name))
+            .toContain('QuestionBank_name_key');
+        // 保留最早题库原名，后来的重名题库追加唯一 ID 后缀，题目仍归属各自题库
+        expect(rows('QuestionBank').map((bank) => bank.name)).toEqual([
+            '同名题库',
+            '同名题库（重复-bank-new）',
+        ]);
+        expect(rows('BankQuestion').map((question) => `${question.bankId}:${question.text}`).sort()).toEqual([
+            'bank-new:新题目',
+            'bank-old:旧题目',
+        ]);
+        expect(() => database!.exec('INSERT INTO "QuestionBank" (id, name, stage, updatedAt) VALUES (\'bank-dup\', \'同名题库\', \'primary\', \'2026-10-03\')'))
+            .toThrow(/UNIQUE/);
+    }, 120000);
+
     it('补齐外键时保留已有的自定义分组、停用状态和配图比例', () => {
         deploy(migrations.filter((name) => name < relationMigration));
         openDatabase();
@@ -187,7 +267,7 @@ describe('真实 Prisma 数据库迁移', () => {
                 VALUES ('existing-item', 'existing-user', 'original', 'custom-group', 175, '2026-10-01');
         `);
         interface LegacyRow { [key: string]: unknown; questionType?: unknown; }
-        const beforeItems = rows('ErrorItem').map((item) => ({ ...(item as LegacyRow), figureAlign: 'center', answerSpacePx: null, figureImage: null, figureSource: 'svg', questionType: (item as LegacyRow).questionType ?? null, seqNo: 1000 }));
+        const beforeItems = rows('ErrorItem').map((item) => ({ ...(item as LegacyRow), figureAlign: 'center', answerSpacePx: null, figureImage: null, figureUploadImage: null, figureSource: 'svg', questionType: (item as LegacyRow).questionType ?? null, analysisFigureSvg: null, seqNo: 1000, subQuestions: null, normalizedHash: null, normalizedLength: null, nextReviewAt: null, reviewStage: null, reviewTimeZone: null }));
         const beforeGroups = rows('PaperGroup');
         closeDatabase();
 
@@ -196,5 +276,23 @@ describe('真实 Prisma 数据库迁移', () => {
         expectConstraints();
         expect(rows('ErrorItem')).toEqual(beforeItems);
         expect(rows('PaperGroup')).toEqual(beforeGroups);
+    }, 120000);
+
+    it('升级迁移将存量管理员账号的 adminOwnNotebookEnabled 统一重置为 false', () => {
+        const disableMigration = '20261213000000_disable_existing_admin_own_notebook';
+        deploy(migrations.filter((name) => name < disableMigration));
+        openDatabase();
+        database!.exec(`
+            INSERT INTO "User" (id, email, password, role, adminOwnNotebookEnabled, updatedAt) VALUES
+                ('legacy-admin', 'legacy-admin@example.com', 'test-only', 'admin', 1, '2026-10-01'),
+                ('legacy-user', 'legacy-user@example.com', 'test-only', 'user', 1, '2026-10-01');
+        `);
+        closeDatabase();
+
+        deploy();
+        openDatabase();
+        const users = rows('User');
+        expect(users.find((user) => user.id === 'legacy-admin')?.adminOwnNotebookEnabled).toBe(0);
+        expect(users.find((user) => user.id === 'legacy-user')?.adminOwnNotebookEnabled).toBe(1);
     }, 120000);
 });

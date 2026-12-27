@@ -1,3 +1,4 @@
+import { AI_PROVIDER_GROUPS, AI_PROVIDER_IDS } from '@/lib/ai/routing';
 /**
  * 渠道分工与备用渠道：识别/文本分别选渠道、额度或凭据失败时改用备用渠道、用量记在实际使用的渠道名下
  */
@@ -26,13 +27,14 @@ vi.mock('@/lib/logger', () => ({
 vi.mock('@/lib/config', () => ({ getAppConfig: mocks.getAppConfig, getActiveOpenAIConfig: vi.fn() }));
 vi.mock('@/lib/ai/usage', () => ({ recordAiCompletion: vi.fn() }));
 
-import { getAIService } from '@/lib/ai';
+import { getAIService, resetFallbackCooldowns } from '@/lib/ai';
 import { resolveProviderAssignment, routeRole } from '@/lib/ai/routing';
 import type { AppConfig } from '@/types/api';
 
 const reply = (content: string) => ({ choices: [{ finish_reason: 'stop', message: { content } }] });
 const TAGS = JSON.stringify({ tags: ['加法'], difficultyStars: 1 });
 const GRADED = '{"correct":true,"reason":"一致"}';
+const EXAM_GRADED = '{"verdict":"correct","score":100,"comment":"全对","subResults":[]}';
 
 const baseConfig = (overrides: Partial<AppConfig>): AppConfig => ({
     aiProvider: 'deepseek',
@@ -44,6 +46,7 @@ const baseConfig = (overrides: Partial<AppConfig>): AppConfig => ({
 
 beforeEach(() => {
     vi.clearAllMocks();
+    resetFallbackCooldowns();
     mocks.openaiOptions.length = 0;
     mocks.create.mockReset();
     mocks.create.mockResolvedValue(reply(TAGS));
@@ -81,6 +84,50 @@ describe('resolveProviderAssignment', () => {
         const config = baseConfig({ routing: { vision: 'not-a-provider' as never } });
 
         expect(resolveProviderAssignment(config, 'vision').primary).toBe('deepseek');
+    });
+
+    it('支持按图片、文本与备用分别指定模型覆盖，并自动去除首尾空格', () => {
+        const config = baseConfig({
+            routing: {
+                vision: 'glm',
+                visionModel: '  glm-4v-plus  ',
+                text: 'glm',
+                textModel: 'glm-4-flash',
+                fallback: 'deepseek',
+                fallbackModel: 'deepseek-reasoner',
+            },
+        });
+
+        expect(resolveProviderAssignment(config, 'vision')).toEqual({
+            primary: 'glm',
+            primaryModel: 'glm-4v-plus',
+            fallback: 'deepseek',
+            fallbackModel: 'deepseek-reasoner',
+        });
+        expect(resolveProviderAssignment(config, 'text')).toEqual({
+            primary: 'glm',
+            primaryModel: 'glm-4-flash',
+            fallback: 'deepseek',
+            fallbackModel: 'deepseek-reasoner',
+        });
+    });
+
+    it('同一提供商指定不同备用模型时允许启用备用', () => {
+        const config = baseConfig({
+            routing: {
+                text: 'deepseek',
+                textModel: 'deepseek-chat',
+                fallback: 'deepseek',
+                fallbackModel: 'deepseek-reasoner',
+            },
+        });
+
+        expect(resolveProviderAssignment(config, 'text')).toEqual({
+            primary: 'deepseek',
+            primaryModel: 'deepseek-chat',
+            fallback: 'deepseek',
+            fallbackModel: 'deepseek-reasoner',
+        });
     });
 });
 
@@ -201,5 +248,84 @@ describe('getAIService 渠道分工', () => {
             expect.objectContaining({ apiKey: 'glm-key' }),
             expect.objectContaining({ apiKey: 'deepseek-key' }),
         ]);
+    });
+
+    it('带图试卷批改使用识别渠道，纯文字批改使用文本渠道', async () => {
+        mocks.getAppConfig.mockReturnValue(baseConfig({ routing: { vision: 'glm', text: 'deepseek' } }));
+        mocks.create.mockResolvedValue(reply(EXAM_GRADED));
+
+        const ai = await getAIService({ userId: 'u1', kind: 'grade' });
+        await ai.gradeExamAnswer({ questionText: 'q', answerText: 'a', imageBase64: 'QUJD', mimeType: 'image/jpeg' });
+        await ai.gradeExamAnswer({ questionText: 'q', answerText: 'a' });
+
+        expect(mocks.openaiOptions).toEqual([
+            expect.objectContaining({ apiKey: 'glm-key' }),
+            expect.objectContaining({ apiKey: 'deepseek-key' }),
+        ]);
+    });
+
+    it('主渠道不支持图片时改用备用渠道完成带图试卷批改', async () => {
+        mocks.getAppConfig.mockReturnValue(baseConfig({ routing: { vision: 'glm', text: 'deepseek', fallback: 'deepseek' } }));
+        mocks.create
+            .mockRejectedValueOnce(new Error('model does not support image input'))
+            .mockResolvedValueOnce(reply(EXAM_GRADED));
+
+        const ai = await getAIService({ userId: 'u1', kind: 'grade' });
+        const result = await ai.gradeExamAnswer({ questionText: 'q', answerText: 'a', imageBase64: 'QUJD', mimeType: 'image/jpeg' });
+
+        expect(result.verdict).toBe('correct');
+        expect(mocks.openaiOptions).toEqual([
+            expect.objectContaining({ apiKey: 'glm-key' }),
+            expect.objectContaining({ apiKey: 'deepseek-key' }),
+        ]);
+    });
+
+    it('同一提供商按图片与文本配置不同模型时，各自使用对应模型调用', async () => {
+        mocks.getAppConfig.mockReturnValue(baseConfig({
+            routing: {
+                vision: 'glm',
+                visionModel: 'glm-4v-plus',
+                text: 'glm',
+                textModel: 'glm-4-flash',
+            },
+        }));
+        mocks.create
+            .mockResolvedValueOnce(reply(GRADED))
+            .mockResolvedValueOnce(reply('<has_figure>false</has_figure>'));
+
+        const ai = await getAIService({ userId: 'u1', kind: 'grade' });
+        await ai.gradeAnswer({ questionText: 'q', answerText: 'a', userAnswer: 'a' });
+        await ai.generateFigureSvg('aW1hZ2U=', 'image/png', 'q');
+
+        expect(mocks.create).toHaveBeenNthCalledWith(1, expect.objectContaining({ model: 'glm-4-flash' }), expect.anything());
+        expect(mocks.create).toHaveBeenNthCalledWith(2, expect.objectContaining({ model: 'glm-4v-plus' }), expect.anything());
+    });
+
+    it('备用渠道指定独立模型时，故障切换使用备用模型', async () => {
+        mocks.getAppConfig.mockReturnValue(baseConfig({
+            routing: {
+                text: 'deepseek',
+                textModel: 'deepseek-chat',
+                fallback: 'glm',
+                fallbackModel: 'glm-4.5-air',
+            },
+        }));
+        mocks.create
+            .mockRejectedValueOnce(new Error('429 rate limit exceeded'))
+            .mockResolvedValueOnce(reply(GRADED));
+
+        const ai = await getAIService({ userId: 'u1', kind: 'grade' });
+        const result = await ai.gradeAnswer({ questionText: 'q', answerText: 'a', userAnswer: 'a' });
+
+        expect(result.correct).toBe(true);
+        expect(mocks.create).toHaveBeenNthCalledWith(1, expect.objectContaining({ model: 'deepseek-chat' }), expect.anything());
+        expect(mocks.create).toHaveBeenNthCalledWith(2, expect.objectContaining({ model: 'glm-4.5-air' }), expect.anything());
+    });
+});
+describe('AI_PROVIDER_GROUPS', () => {
+    it('covers every AI_PROVIDER_IDS entry exactly once', () => {
+        const grouped = AI_PROVIDER_GROUPS.flatMap((group) => group.providers);
+        expect(new Set(grouped).size).toBe(grouped.length);
+        expect([...grouped].sort()).toEqual([...AI_PROVIDER_IDS].sort());
     });
 });

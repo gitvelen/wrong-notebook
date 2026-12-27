@@ -6,10 +6,19 @@ import { useLanguage } from "@/contexts/LanguageContext";
 import { useTimeZone } from "@/contexts/TimeZoneContext";
 import { formatDateTime } from "@/lib/date-time";
 import { Button } from "@/components/ui/button";
+import { useAdminViewAs } from "@/contexts/AdminViewAsContext";
+import { navigateAfterViewAsChange } from "@/lib/admin-view-as";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
+} from "@/components/ui/select";
 import {
     Table,
     TableBody,
@@ -18,7 +27,9 @@ import {
     TableHeader,
     TableRow,
 } from "@/components/ui/table";
-import { Trash2, Ban, CheckCircle, Loader2 } from "lucide-react";
+import { Trash2, Ban, CheckCircle, Loader2, ArrowRightLeft, UserPlus, KeyRound } from "lucide-react";
+import { AdminCreateUserDialog } from "@/components/admin/admin-create-user-dialog";
+import { AdminResetPasswordDialog } from "@/components/admin/admin-reset-password-dialog";
 import { AiConcurrencyLimitSetting } from "@/components/admin/ai-concurrency-limit-setting";
 import { AiUsageToday } from "@/components/admin/ai-usage-today";
 import { apiClient } from "@/lib/api-client";
@@ -31,12 +42,16 @@ export function UserManagement() {
     const { timeZone } = useTimeZone();
     const { data: session } = useSession();
     const { t } = useLanguage();
+    const { switchViewingAs } = useAdminViewAs();
     const [users, setUsers] = useState<AdminUser[]>([]);
     const [loading, setLoading] = useState(true);
     const [allowRegistration, setAllowRegistration] = useState(false);
     const [savingRegistration, setSavingRegistration] = useState(false);
     const [aiDailyLimit, setAiDailyLimit] = useState("0");
     const [savingLimit, setSavingLimit] = useState(false);
+    const [createOpen, setCreateOpen] = useState(false);
+    const [resetUser, setResetUser] = useState<AdminUser | null>(null);
+    const [roleSavingId, setRoleSavingId] = useState<string | null>(null);
 
     const fetchUsers = useCallback(async () => {
         setLoading(true);
@@ -96,6 +111,21 @@ export function UserManagement() {
         }
     };
 
+    const handleChangeRole = async (user: AdminUser, role: "admin" | "user") => {
+        if (role === user.role) return;
+        setRoleSavingId(user.id);
+        try {
+            await apiClient.patch(`/api/admin/users/${user.id}`, { role });
+            toast.success(t.admin.roleSaved || "Role updated");
+            await fetchUsers();
+        } catch (error) {
+            frontendLogger.error('[UserManagement]', 'Failed to update user role', { error });
+            toast.error(getApiErrorMessage(error) || t.admin.roleSaveFailed || "Could not update the role");
+        } finally {
+            setRoleSavingId(null);
+        }
+    };
+
     const handleToggleStatus = async (user: AdminUser) => {
         const confirmMsg = user.isActive
             ? t.admin.confirmDisable
@@ -125,12 +155,39 @@ export function UserManagement() {
         }
     };
 
+    // 以目标学生身份查看并切换到学习界面；管理接口仍按管理员会话鉴权
+    const handleSwitchUser = async (user: AdminUser) => {
+        try {
+            await switchViewingAs(user.id, { id: user.id, name: user.name ?? null, email: user.email });
+            toast.success(t.admin.viewAs?.switched?.replace("{name}", user.name || user.email) || t.admin.viewAs?.enter);
+            navigateAfterViewAsChange("/notebooks");
+        } catch (error) {
+            frontendLogger.error('[UserManagement]', 'Failed to switch to child account', { error });
+            toast.error(t.admin.viewAs?.enterFailed || t.common.error);
+        }
+    };
+
     if (loading) {
         return <div className="flex justify-center py-8"><Loader2 className="h-8 w-8 animate-spin text-muted-foreground" /></div>;
     }
 
     return (
         <div className="space-y-4">
+            {/* 管理员集中创建孩子账户；创建后可在列表中切换查看 */}
+            <div className="flex justify-end">
+                <Button size="sm" onClick={() => setCreateOpen(true)}>
+                    <UserPlus className="mr-2 h-4 w-4" />
+                    {t.admin.createUser || "Create student account"}
+                </Button>
+            </div>
+            <AdminCreateUserDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={fetchUsers} />
+            <AdminResetPasswordDialog
+                open={resetUser !== null}
+                onOpenChange={(next) => { if (!next) setResetUser(null); }}
+                user={resetUser}
+                onReset={fetchUsers}
+            />
+
             {/* 注册开关 */}
             <div className="flex items-center justify-between p-4 border rounded-lg bg-muted/30">
                 <div className="space-y-0.5">
@@ -169,7 +226,7 @@ export function UserManagement() {
                         aria-invalid={!limitValid}
                         className="w-24"
                     />
-                    <Button size="sm" onClick={handleSaveLimit} disabled={savingLimit || !limitValid}>
+                    <Button size="sm" onClick={handleSaveLimit} disabled={savingLimit || !limitValid} data-testid="ai-daily-limit-save">
                         {savingLimit && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                         {t.common.save}
                     </Button>
@@ -208,6 +265,14 @@ export function UserManagement() {
                                 <Button
                                     variant="ghost"
                                     size="sm"
+                                    onClick={() => handleSwitchUser(user)}
+                                    title={t.admin.viewAs?.switch || "Switch to this account"}
+                                >
+                                    <ArrowRightLeft className="h-4 w-4" />
+                                </Button>
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
                                     onClick={() => handleToggleStatus(user)}
                                     disabled={user.id === session?.user?.id}
                                 >
@@ -216,6 +281,14 @@ export function UserManagement() {
                                     ) : (
                                         <CheckCircle className="h-4 w-4 text-green-500" />
                                     )}
+                                </Button>
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => setResetUser(user)}
+                                    title={t.admin.resetPassword || "Reset password"}
+                                >
+                                    <KeyRound className="h-4 w-4 text-blue-500" />
                                 </Button>
                                 <Button
                                     variant="ghost"
@@ -252,9 +325,22 @@ export function UserManagement() {
                                     <div className="text-sm text-muted-foreground">{user.email}</div>
                                 </TableCell>
                                 <TableCell>
-                                    <Badge variant={user.role === "admin" ? "default" : "secondary"}>
-                                        {user.role === "admin" ? t.admin.admin : t.admin.user}
-                                    </Badge>
+                                    <div className="flex items-center gap-1">
+                                        <Select
+                                            value={user.role === "admin" ? "admin" : "user"}
+                                            onValueChange={(value) => { void handleChangeRole(user, value as "admin" | "user"); }}
+                                            disabled={roleSavingId === user.id || user.id === session?.user?.id || user.email === 'admin@localhost'}
+                                        >
+                                            <SelectTrigger className="h-8 w-28" data-testid="admin-role-select" title={t.admin.role || "Role"}>
+                                                <SelectValue />
+                                            </SelectTrigger>
+                                            <SelectContent>
+                                                <SelectItem value="admin">{t.admin.admin}</SelectItem>
+                                                <SelectItem value="user">{t.admin.user}</SelectItem>
+                                            </SelectContent>
+                                        </Select>
+                                        {roleSavingId === user.id && <Loader2 className="h-4 w-4 animate-spin" />}
+                                    </div>
                                 </TableCell>
                                 <TableCell>
                                     <div className="text-sm">
@@ -279,6 +365,14 @@ export function UserManagement() {
                                     <Button
                                         variant="ghost"
                                         size="sm"
+                                        onClick={() => handleSwitchUser(user)}
+                                        title={t.admin.viewAs?.switch || "Switch to this account"}
+                                    >
+                                        <ArrowRightLeft className="h-4 w-4" />
+                                    </Button>
+                                    <Button
+                                        variant="ghost"
+                                        size="sm"
                                         onClick={() => handleToggleStatus(user)}
                                         disabled={user.id === session?.user?.id}
                                         title={user.isActive ? t.admin.disable : t.admin.enable}
@@ -288,6 +382,15 @@ export function UserManagement() {
                                         ) : (
                                             <CheckCircle className="h-4 w-4 text-green-500" />
                                         )}
+                                    </Button>
+                                    <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        onClick={() => setResetUser(user)}
+                                        title={t.admin.resetPassword || "Reset password"}
+                                        data-testid="admin-reset-password"
+                                    >
+                                        <KeyRound className="h-4 w-4 text-blue-500" />
                                     </Button>
                                     <Button
                                         variant="ghost"

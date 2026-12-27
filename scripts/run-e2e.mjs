@@ -43,7 +43,7 @@ const mock = await startMockAI();
 const origin = `http://127.0.0.1:${port}`;
 const url = `file:${join(directory, 'test.db')}`;
 const environment = { ...safeEnvironment, DATABASE_URL: url, CONFIG_DIR: configDir, NEXTAUTH_SECRET: 'e2e-local-only-secret-value', NEXTAUTH_URL: origin,
-    APP_REVISION: `e2e-${process.pid}-${port}`, ALLOW_REGISTRATION: 'true', NEXT_TELEMETRY_DISABLED: '1', CHECKPOINT_DISABLE: '1', PORT: String(port), HOSTNAME: '127.0.0.1', NO_PROXY: '127.0.0.1,localhost,::1' };
+    APP_REVISION: `e2e-${process.pid}-${port}`, ALLOW_REGISTRATION: 'true', NEXT_TELEMETRY_DISABLED: '1', UPDATE_CHECK_DISABLED: 'true', CHECKPOINT_DISABLE: '1', PORT: String(port), HOSTNAME: '127.0.0.1', NO_PROXY: '127.0.0.1,localhost,::1', MEDIA_STORAGE_DRIVER: process.env.MEDIA_STORAGE_DRIVER || 'inline' };
 const baseline = { aiProvider: 'openai', allowRegistration: true, aiDailyLimit: 0, aiConcurrencyLimit: 2, timeZone: 'Asia/Shanghai', setupCompletedAt: new Date().toISOString(),
     openai: { instances: [{ id: 'e2e', name: 'E2E 本地模型', apiKey: 'e2e-dummy-key', baseUrl: `${mock.origin}/cases/baseline/v1`, model: 'e2e-mock-model' }], activeInstanceId: 'e2e' },
     timeouts: { analyze: 30000 } };
@@ -57,6 +57,8 @@ if (process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, `E2E_REPORT_D
 
 let exitCode = 1;
 let built = false;
+const sharedCache = join(root, '.next/e2e-cache');
+const buildCache = join(root, '.next/cache');
 try {
     // 仅复制应用源码与依赖，不带入本机配置、环境文件、数据库或 Git 历史。
     const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
@@ -74,10 +76,11 @@ try {
     await run(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy']);
     await run(process.execPath, [join(app, 'scripts/prepare-e2e.js')], { env: environment });
     // 从生产构建启动应用，测试专用支持代码不进入生产源码。
-    const sharedCache = join(root, '.next/e2e-cache');
-    if (process.env.CI && existsSync(sharedCache)) {
+    // 优先使用历史 E2E 缓存，否则回退复用 CI 构建阶段恢复的 .next/cache。
+    const sourceCache = existsSync(sharedCache) ? sharedCache : (existsSync(buildCache) ? buildCache : null);
+    if (process.env.CI && sourceCache) {
         mkdirSync(join(app, '.next'), { recursive: true });
-        cpSync(sharedCache, join(app, '.next/cache'), { recursive: true, mode: constants.COPYFILE_FICLONE });
+        cpSync(sourceCache, join(app, '.next/cache'), { recursive: true, mode: constants.COPYFILE_FICLONE });
     }
     process.stdout.write('构建隔离应用…\n');
     // 与 npm run build 的 prebuild 一致：复制 pdfjs 的 CMap 与标准字体到 public/pdfjs
@@ -132,9 +135,11 @@ try {
     await mock.close();
     // 保留报告和日志，移除体积较大的隔离构建，测试临时库也随本次目录隔离。
     await new Promise((resolve_) => setTimeout(resolve_, 300));
-    if (built && process.env.CI && existsSync(join(app, '.next/cache'))) {
+    if (built && process.env.CI && process.env.E2E_CACHE_READONLY !== '1' && existsSync(join(app, '.next/cache'))) {
         mkdirSync(join(root, '.next'), { recursive: true });
-        cpSync(join(app, '.next/cache'), join(root, '.next/e2e-cache'), { recursive: true, mode: constants.COPYFILE_FICLONE });
+        // 写回前先清空旧缓存目录，防止增量缓存跨次叠加膨胀
+        rmSync(sharedCache, { recursive: true, force: true });
+        cpSync(join(app, '.next/cache'), sharedCache, { recursive: true, mode: constants.COPYFILE_FICLONE });
     }
     rmSync(app, { recursive: true, force: true });
     process.stdout.write(`E2E 报告：${reportDir}\n`);

@@ -68,18 +68,31 @@ export const PrintableQuestion = memo(function PrintableQuestion({
     const { t } = useLanguage();
     const questionNo = useQuestionNo()(item);
     const tags = getPrintableItemTagNames(item);
+    const compact = Boolean(options.compactLayout);
     const answerSpacePx = reserveAnswerSpace
-        ? resolveQuestionAnswerSpacePx(options.answerSpace ?? "auto", item.questionText || "", customAnswerSpacePx)
+        ? resolveQuestionAnswerSpacePx(
+            options.answerSpace ?? "auto",
+            item.questionText || "",
+            customAnswerSpacePx,
+            item.answerText,
+            item.questionType,
+            compact,
+        )
         : 0;
-    const hasQuestionFigure = Boolean(item.figureSvg || item.figureImage);
+    const hasQuestionFigure = Boolean(item.figureSvg || item.figureImage || item.figureUploadImage);
+    // 历史题目兜底：拍照导入时标记了 hasFigure，但尚未生成 SVG 或裁剪出配图。
+    // 这种情况文字模式仍回退显示拍照原图，避免出现「如图所示」却没有图。
+    const needsLegacyFigureFallback = !hasQuestionFigure && item.hasFigure === true && Boolean(item.originalImageUrl);
     const originalImage = options.showOriginalImage && item.originalImageUrl
         ? <OriginalQuestionImage src={item.originalImageUrl} alt={t.detail?.originalProblem || 'Question Image'} scale={options.imageScale} />
         : null;
 
+    const showInlineAnswers = (options.answerPlacement ?? "inline") === "inline";
+
     return (
         // content-visibility：屏幕外的题目跳过排版绘制，题目多时滚动和切换选项更流畅；打印时全部渲染
-        <div className={`mb-4 border-b last:border-b-0 print:break-inside-avoid [content-visibility:auto] [contain-intrinsic-size:auto_480px] print:[content-visibility:visible] ${reserveAnswerSpace ? "pb-4" : "pb-6"}`}>
-            <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 leading-7">
+        <div translate="no" className={`notranslate border-b last:border-b-0 [content-visibility:auto] [contain-intrinsic-size:auto_480px] print:[content-visibility:visible] ${compact ? "mb-2 pb-2" : `mb-4 print:break-inside-avoid ${reserveAnswerSpace ? "pb-4" : "pb-6"}`}`}>
+            <div className={`${compact ? "mb-1.5 gap-x-3 gap-y-1 leading-6" : "mb-4 gap-x-4 gap-y-2 leading-7"} flex flex-wrap items-center print:[break-after:avoid]`}>
                 <span className="text-lg font-bold">
                     {t.printPreview?.questionNumber?.replace('{num}', String(index + 1)) || `Question ${index + 1}`}
                 </span>
@@ -117,27 +130,30 @@ export const PrintableQuestion = memo(function PrintableQuestion({
             </div>
 
             {options.showQuestionText && item.questionText ? (
-                <div className="mb-4">
+                <div className={compact ? "mb-2" : "mb-4"}>
                     <PrintQuestionText content={item.questionText} />
                     {hasQuestionFigure
-                        ? <QuestionFigure svg={item.figureSvg} image={item.figureImage} source={item.figureSource} scale={item.figureScale} align={item.figureAlign} />
-                        : originalImage}
+                        ? <QuestionFigure svg={item.figureSvg} image={item.figureImage} uploadImage={item.figureUploadImage} source={item.figureSource} scale={item.figureScale} align={item.figureAlign} />
+                        : needsLegacyFigureFallback
+                            ? originalImage
+                            : null}
                 </div>
             ) : (
                 originalImage
             )}
 
-            {options.showAnswers && item.answerText && (
-                <div className="mb-4">
-                    <h3 className="font-semibold mb-2">{t.printPreview?.referenceAnswer || 'Reference Answer'}:</h3>
+            {showInlineAnswers && options.showAnswers && item.answerText && (
+                <div className={compact ? "mb-2" : "mb-4"}>
+                    <h3 className="font-semibold mb-1.5">{t.printPreview?.referenceAnswer || 'Reference Answer'}:</h3>
                     <MarkdownRenderer content={item.answerText} />
                 </div>
             )}
 
-            {options.showAnalysis && item.analysis && (
-                <div className="mb-4">
-                    <h3 className="font-semibold mb-2">{t.printPreview?.analysis || 'Analysis'}:</h3>
+            {showInlineAnswers && options.showAnalysis && item.analysis && (
+                <div className={compact ? "mb-2" : "mb-4"}>
+                    <h3 className="font-semibold mb-1.5">{t.printPreview?.analysis || 'Analysis'}:</h3>
                     <MarkdownRenderer content={item.analysis} />
+                    {item.analysisFigureSvg && <QuestionFigure svg={item.analysisFigureSvg} />}
                 </div>
             )}
 

@@ -1,3 +1,5 @@
+import "server-only";
+
 /**
  * 识别一张题目图片：按用户年级规则与错题本的候选知识点调用 AI，并按年级规则确定最终年级。
  * /api/analyze 与识别导入任务共用。
@@ -8,11 +10,13 @@ import type { ParsedQuestion } from "@/lib/ai";
 import { normalizeSubject, ParsedQuestionSchema } from "@/lib/ai/schema";
 import type { CandidateTags, GradeLevel, QuestionSplitInput, QuestionSplitResult } from "@/lib/ai/types";
 import { getNotebookCandidateTags } from "@/lib/ai/tag-service";
+import { getActiveCustomQuestionTypes } from "@/lib/question/custom-question-type-store";
 import { describeQuestion, trackBackgroundTask } from "@/lib/background-tasks";
 import { getAppTimeZone } from "@/lib/config";
 import { createLogger } from "@/lib/logger";
 import { resolveNotebookScope, SUBJECT_DISPLAY_NAMES } from "@/lib/notebook-scope";
 import { prisma } from "@/lib/prisma";
+import { getNotebookRole } from "@/lib/notebook-access";
 import { normalizeMistakeStatus } from "@/lib/question/mistake-status";
 import { getFixedQuestionGrade, getQuestionGradeContext, resolveQuestionGrade } from "@/lib/question/question-grade";
 import { trackAnalyze } from "@/lib/telemetry/events";
@@ -55,6 +59,7 @@ export async function analyzeQuestionForUser(input: QuestionAnalysisInput): Prom
     let userGrade: GradeLevel | null = null;
     let userGradeSemester: string | null = null;
     let subjectChinese: string | null = null;
+    let scopeSubject: string | null = null;
     let candidateTags: CandidateTags | undefined;
     let notebookName: string | null = null;
     let gradeProfile: QuestionGradeProfile | null = null;
@@ -81,9 +86,10 @@ export async function analyzeQuestionForUser(input: QuestionAnalysisInput): Prom
                     select: { name: true, userId: true, stage: true, subjectKey: true, tagSet: true }
                 });
 
-                if (notebook && notebook.userId === user.id) {
+                if (notebook && (await getNotebookRole(user.id, input.subjectId))) {
                     notebookName = notebook.name;
                     const scope = resolveNotebookScope(notebook);
+                    scopeSubject = scope.subject;
                     subjectChinese = scope.subject ? SUBJECT_DISPLAY_NAMES[scope.subject] : null;
                     candidateTags = await getNotebookCandidateTags(scope, notebook.tagSet || 'default', user.id);
                     logger.debug({ scope, tagSet: notebook.tagSet, candidateTagCount: candidateTags?.tags.length }, 'Notebook scope resolved');
@@ -97,9 +103,10 @@ export async function analyzeQuestionForUser(input: QuestionAnalysisInput): Prom
 
     logger.info({ userGrade, userGradeSemester, subject: subjectChinese, hasReferenceText: !!input.referenceText?.trim() }, 'Calling AI service for image analysis');
     const aiService = await getAIService({ userId: input.userId, kind: 'analyze' });
+    const customQuestionTypes = await getActiveCustomQuestionTypes(input.userId, scopeSubject);
     const analysisResult = await trackBackgroundTask(
         { userId: input.userId, kind: 'analyze', subject: notebookName, link: input.link ?? null },
-        () => trackAnalyze(() => aiService.analyzeImage(base64, mimeType, input.language, userGrade, subjectChinese, userGradeSemester, candidateTags, input.referenceText ?? null))
+        () => trackAnalyze(() => aiService.analyzeImage(base64, mimeType, input.language, userGrade, subjectChinese, userGradeSemester, candidateTags, input.referenceText ?? null, customQuestionTypes))
     );
 
     logger.debug({
@@ -154,20 +161,24 @@ export async function analyzeQuestionTextForUser(input: QuestionTextAnalysisInpu
     });
     let candidateTags: CandidateTags | undefined;
     let notebookName: string | null = null;
-    if (input.subjectId) {
-        const notebook = await prisma.subject.findFirst({
-            where: { id: input.subjectId, userId: input.userId },
+    let reanswerSubject: string | null = null;
+    if (input.subjectId && await getNotebookRole(input.userId, input.subjectId)) {
+        const notebook = await prisma.subject.findUnique({
+            where: { id: input.subjectId },
             select: { name: true, stage: true, subjectKey: true, tagSet: true },
         });
         if (notebook) {
             notebookName = notebook.name;
-            candidateTags = await getNotebookCandidateTags(resolveNotebookScope(notebook), notebook.tagSet || 'default', input.userId);
+            const scope = resolveNotebookScope(notebook);
+            reanswerSubject = scope.subject;
+            candidateTags = await getNotebookCandidateTags(scope, notebook.tagSet || 'default', input.userId);
         }
     }
     const fixedGrade = user ? getFixedQuestionGrade(user, getAppTimeZone()) : null;
+    const customQuestionTypes = await getActiveCustomQuestionTypes(input.userId, reanswerSubject);
     const result = await trackBackgroundTask(
         { userId: input.userId, kind: 'reanswer', subject: notebookName ?? describeQuestion({ questionText: input.questionText }), link: input.link ?? null },
-        async () => (await getAIService({ userId: input.userId, kind: 'reanswer' })).reanswerQuestion(input.questionText, input.language, notebookName, undefined, fixedGrade ?? undefined, candidateTags),
+        async () => (await getAIService({ userId: input.userId, kind: 'reanswer' })).reanswerQuestion(input.questionText, input.language, notebookName, undefined, fixedGrade ?? undefined, candidateTags, { customQuestionTypes }),
     );
     const parsed: ParsedQuestion = {
         questionText: input.questionText,

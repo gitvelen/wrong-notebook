@@ -12,11 +12,14 @@ import {
     SelectValue,
 } from "@/components/ui/select";
 import { ExternalLink, RefreshCw, Loader2 } from "lucide-react";
+import { ThinkingLevelSelector } from "@/components/settings/thinking-level-selector";
 import { apiClient } from "@/lib/api-client";
 import { AIModel, ModelsResponse } from "@/types/api";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { isVendorProvider, VENDOR_PRESETS } from "@/lib/ai/vendor-presets";
 import type { VendorProviderId } from "@/lib/ai/vendor-presets";
+import { resolveThinkingCapability } from "@/lib/ai/thinking-level";
+import type { ThinkingLevel } from "@/lib/ai/thinking-level";
 import { frontendLogger } from "@/lib/frontend-logger";
 
 interface ModelSelectorProps {
@@ -25,11 +28,14 @@ interface ModelSelectorProps {
     baseUrl?: string;
     currentModel?: string;
     onModelChange: (model: string) => void;
+    /** 思考等级与保存回调；提供时在模型字段下方显示选择器 */
+    thinkingLevel?: ThinkingLevel;
+    onThinkingLevelChange?: (level: ThinkingLevel | undefined) => void;
     /** 官方的模型列表文档，显示在字段名旁 */
     docsHref?: string;
 }
 
-export function ModelSelector({ provider, apiKey, baseUrl, currentModel, onModelChange, docsHref }: ModelSelectorProps) {
+export function ModelSelector({ provider, apiKey, baseUrl, currentModel, onModelChange, thinkingLevel, onThinkingLevelChange, docsHref }: ModelSelectorProps) {
     const { t } = useLanguage();
     const [models, setModels] = useState<AIModel[]>([]);
     const [loading, setLoading] = useState(false);
@@ -99,6 +105,10 @@ export function ModelSelector({ provider, apiKey, baseUrl, currentModel, onModel
         onModelChange(value);
     };
 
+    // 模型列表已拉取时按列表反馈判断；未拉取时按模型名推断，刷新后随列表更新
+    const listedModel = models.find((model) => model.id === currentModel);
+    const thinkingCapability = resolveThinkingCapability(provider, currentModel || '', listedModel);
+
     return (
         <div className="space-y-2">
             <div className="flex items-center gap-2">
@@ -133,7 +143,15 @@ export function ModelSelector({ provider, apiKey, baseUrl, currentModel, onModel
                     <Input
                         value={customModel}
                         onChange={(e) => handleCustomModelChange(e.target.value)}
-                        placeholder={isVendorProvider(provider) ? VENDOR_PRESETS[provider].model : provider === 'openai' ? "gpt-6.1-sol" : "gemini-1.5-flash"}
+                        placeholder={
+                            isVendorProvider(provider)
+                                ? VENDOR_PRESETS[provider].model
+                                : provider === 'openai'
+                                    ? 'gpt-6.2-sol'
+                                    : provider === 'anthropic'
+                                        ? 'claude-sonnet-5-5'
+                                        : 'gemini-4-hydrogen'
+                        }
                     />
                     {models.length > 0 && (
                         <Button
@@ -167,6 +185,15 @@ export function ModelSelector({ provider, apiKey, baseUrl, currentModel, onModel
                         </SelectContent>
                     </Select>
                 </div>
+            )}
+
+            {onThinkingLevelChange && (
+                <ThinkingLevelSelector
+                    value={thinkingLevel}
+                    onChange={onThinkingLevelChange}
+                    supported={thinkingCapability.supported}
+                    levels={thinkingCapability.levels}
+                />
             )}
         </div>
     );

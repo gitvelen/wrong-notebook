@@ -7,9 +7,11 @@ import { BaseAIProvider } from './base-provider';
 import type { CompletionRequest } from './base-provider';
 import { compactUsage, readRequestId } from './completion';
 import type { CompletionResult } from './completion';
-import { AI_IMAGE_NOT_SUPPORTED, isImageUnsupportedError } from './question-split';
+import { AI_IMAGE_NOT_SUPPORTED, isImageUnsupportedError } from './error-classification';
 import { AI_OUTPUT_TRUNCATED, withModelOutputLimit } from './truncation';
-import type { VendorConfig } from './vendor-presets';
+import { normalizeOpenAICompatibleEffort, normalizeThinkingLevel } from './thinking-level';
+import type { ThinkingLevel } from './thinking-level';
+import type { ResolvedVendorConfig } from './vendor-presets';
 
 /** Responses API 的单轮文字和图片输入适配器 */
 export class OpenAIResponsesProvider extends BaseAIProvider {
@@ -17,12 +19,18 @@ export class OpenAIResponsesProvider extends BaseAIProvider {
     protected readonly configuredModel: string;
     private readonly client: OpenAI;
 
-    // 只取用到的三项：本 fork 的 resolveVendorConfig 另带可缺省的 reasoningEffort，不满足 Required<VendorConfig>
-    constructor({ apiKey, baseUrl, model }: Pick<Required<VendorConfig>, 'apiKey' | 'baseUrl' | 'model'>) {
+    private readonly thinkingLevel?: ThinkingLevel;
+
+    constructor({ apiKey, baseUrl, model, thinkingLevel }: ResolvedVendorConfig, fetchImpl?: typeof fetch) {
         super();
         if (!apiKey) throw new Error('AI_AUTH_ERROR: OPENAI_RESPONSES_API_KEY is required');
         this.configuredModel = model;
-        this.client = new OpenAI({ apiKey, baseURL: normalizeHttpBaseUrl(baseUrl) });
+        this.thinkingLevel = normalizeThinkingLevel(thinkingLevel);
+        this.client = new OpenAI({
+            apiKey,
+            baseURL: normalizeHttpBaseUrl(baseUrl),
+            ...(fetchImpl ? { fetch: fetchImpl } : {}),
+        });
     }
 
     protected async complete(request: CompletionRequest): Promise<CompletionResult> {
@@ -40,6 +48,7 @@ export class OpenAIResponsesProvider extends BaseAIProvider {
             : [textPart, ...imageParts];
         if (request.extraUserText) content.push({ type: 'input_text', text: request.extraUserText });
 
+        const reasoningEffort = normalizeOpenAICompatibleEffort(this.configuredModel, this.thinkingLevel);
         const { result } = await withModelOutputLimit(async (maxTokens) => {
             const { data, response } = await this.client.responses.create({
                 model: this.configuredModel,
@@ -47,6 +56,7 @@ export class OpenAIResponsesProvider extends BaseAIProvider {
                 input: [{ role: 'user', content }],
                 max_output_tokens: maxTokens,
                 store: false,
+                ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
             }, { signal: request.signal }).withResponse();
 
             // HTTP 成功时仍要检查生成状态；输出用尽且已有正文时沿用现有的部分解析逻辑。
@@ -60,7 +70,7 @@ export class OpenAIResponsesProvider extends BaseAIProvider {
             return {
                 result: {
                     text,
-                    usage: compactUsage(data?.usage?.input_tokens, data?.usage?.output_tokens),
+                    usage: compactUsage(data?.usage?.input_tokens, data?.usage?.output_tokens, data?.usage?.input_tokens_details?.cached_tokens),
                     model: data?.model || undefined,
                     requestId: readRequestId(response.headers),
                 },

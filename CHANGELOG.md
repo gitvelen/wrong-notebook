@@ -3,6 +3,356 @@
 本文件记录各正式版的改动，由 `scripts/changelog.sh` 根据提交信息生成，请勿手动编辑。
 预览版（`v年.月.日-n`）的改动见 [GitHub Releases](https://github.com/margrop/wrong-notebook/releases)，并归入其后的正式版。
 
+## [2026.12.26](https://github.com/margrop/wrong-notebook/releases/tag/v2026.12.26) - 2026-12-26
+
+### ✨ 新功能
+- 简化 AI 设置页交互与渐进式折叠布局 (#420)
+- support per-task thinking level policy and cross-model clamping (#348) (#416)
+- 桌面版支持可选的局域网安全访问 (#415)
+- 支持 Debian/Ubuntu APT 源自动发布并同步 README 与 Wiki (#413)
+- 支持 Scoop 与 WinGet 安装及正式版自动发布 (#412)
+- 支持 Homebrew Tap 安装并在正式版发布时自动更新 Cask (#411)
+- 推进外部媒体默认化、孤儿 GC 与 ZIP 分离式备份演进 (#406)
+- 优化数据备份入口与导入结果展示，并将面向普通用户的技术报错改为通俗文案 (#404)
+- 优化文字 AI 识别取消能力、手机端静默拍题进度回显与知识点标签输入体验 (#402)
+- 优化首页待复习选本引导、复习错因快捷标签与错题列表空状态区分 (#403)
+- add streaming completion transport and SSE support for reanswer routes (#380) (#401)
+- add self-study vs parent/teacher split in setup wizard (#387) (#400)
+- AI 并发队列支持超时/取消退队、结构化错误归类与上游故障额度退还 (#393)
+- 记住举一反三上次选择的来源和难度 (#371)
+- 编辑器增加常用数学符号快捷工具栏与桌面/平板端可折叠实时预览 (#372)
+- 支持单题连续拍摄和暂存照片重裁 (#370)
+- 校对与保存页面默认预览 Markdown 和数学公式 (#361)
+- 支持移除配图、校对页「本题无配图」开关及重绘判定无配图时清除旧图 (#368)
+- 试卷批改页增加答题卡式题号导航，避免漏批 (#366)
+- 组卷掌握状态筛选与错题本保持一致（待复习/复习中/已掌握） (#365)
+- 支持本地可视化编辑数学公式 (#362)
+- 支持 OpenCode Go 网关会话请求头 (#331)
+- 新增管理员可见的全平台新版本提醒与更新检查 (#351)
+- 支持变式题导出 Markdown 与组卷来源增加提升页变式题 (#350)
+
+### 🛠 修复
+- 补齐桌面端浏览器请求头并复核服务端签到状态 (#409)
+- 修复移动端暗黑模式入口丢失、设置页保存心智混杂及注册页细节问题 (#399)
+- merge AbortSignal with timeout in apiClient, apply TRANSLATION_OVERRIDES in LanguageContext, and decouple t from fetch deps (#397)
+- normalize SQLite connection_limit, sync review schedule on record edit/delete, and batch printRegions tx (#395)
+- close MediaRefIndex lifecycle gaps on update/move/delete and cross-user dedup (#394)
+- 统一 AI 渠道出站 SSRF 防护、统计接口共享权限边界与注册校验 (#392)
+- 统一各界面「公式编辑」弹窗选择列表交互并对齐公式识别范围 (#373)
+- 全局代理绕过本机 AI 服务并支持 NO_PROXY (#360)
+- 修复「导入前人工确认」在移动端、一图多题及弹窗切换后未生效的问题 (#355)
+
+**完整变更**：https://github.com/margrop/wrong-notebook/compare/v2026.12.20...v2026.12.26
+
+## [2026.12.20](https://github.com/margrop/wrong-notebook/releases/tag/v2026.12.20) - 2026-12-20
+
+### ✨ 新功能
+- 支持批量手动修改错题掌握状态（待复习/复习中/已掌握） (#343) (#349)
+- 手机端开放与 PC 一致的全部录题入口并适配窄屏表单 (#341)
+- 优化自部署首次初始化引导与令牌粘贴入口 (#339)
+- 手机端录入页新增与相册平齐的弱化文件导入入口 (#336)
+- 支持错题一键标熟与取消标熟（保留原题） (#333)
+
+### 🛠 修复
+- 修复改密未解除限流、登录页密码输入体验及混合协议 Cookie 问题 (#347)
+- 修复试卷与打印预览返回路径，统一快捷组卷弹框与试卷名称编辑 (#345)
+- 保护行内填空连续下划线，避免误解析为加粗 (#340)
+- 确认保存不重置未读状态，打开列表自动清除已完成项未读红点 (#335)
+- 安装向导预设管理员邮箱统一转小写，启动时自动修复历史大写邮箱 (#332)
+
+**完整变更**：https://github.com/margrop/wrong-notebook/compare/v2026.12.18...v2026.12.20
+
+## [2026.12.18](https://github.com/margrop/wrong-notebook/releases/tag/v2026.12.18) - 2026-12-18
+
+### ✨ 新功能
+- 支持自定义题型按适用学科过滤（通用 + 本科目） (#324)
+- 优化打印留白识别并新增紧凑排版模式以减少 PDF 空白 (#235) (#323)
+- 真题库组卷支持按年级过滤并默认跟随账户年级 (#316) (#317)
+
+### 🛠 修复
+- 修复 gzip 导出中途读取失败时进程崩溃和响应挂起 (#231)
+- 修复 CodeQL 安全扫描告警（ReDoS、URL 域名校验与测试证书读取） (#328)
+- preserve channel routing model overrides when merging config (#310) (#322)
+- 规避 Linux Electron 下加载 sharp 导致服务进程崩溃 (#319) (#321)
+
+**完整变更**：https://github.com/margrop/wrong-notebook/compare/v2026.12.14...v2026.12.18
+
+## [2026.12.14](https://github.com/margrop/wrong-notebook/releases/tag/v2026.12.14) - 2026-12-14
+
+### ✨ 新功能
+- 管理员精简首页增加快速创建孩子账号引导与快捷切换入口 (#315)
+- 分题增加疑错题与听力题标记及草稿快捷筛选按钮 (#314)
+- 账号扩展覆盖配置支持 Anthropic 与 Responses API 协议及自定义 fetch (#311)
+- 精简错题本手机端顶部空间与同行图标筛选 (#305)
+- 精简管理员首页、限制真题库导航入口并迁移存量管理员开关 (#302)
+
+### 🛠 修复
+- 降低 DialogOverlay 层级至 z-[49] 避免连续弹窗时遮罩盖住内容 (#312)
+- 管理员或家长关闭本人错题时在导航栏增加「首页」入口 (#309)
+- 禁止浏览器自动翻译英语题目并支持手机端勾选部分题目打印 (#308)
+- 修复多图选择静默截断及题库导入字段丢弃/剪贴板粘贴问题 (#300, #304) (#306)
+- redirect Prisma cache to dataDir and bundle full @img runtime (#301)
+
+**完整变更**：https://github.com/margrop/wrong-notebook/compare/v2026.12.13...v2026.12.14
+
+## [2026.12.13](https://github.com/margrop/wrong-notebook/releases/tag/v2026.12.13) - 2026-12-13
+
+### ✨ 新功能
+- 支持账号扩展传输层、代理视角与顶栏外壳扩展 (#294)
+- support per-role model selection in channel routing (#265) (#292)
+- add optional student focus / anti-misclick mode (#260) (#286)
+- add MediaRefIndex authorization and orphan media GC (#241) (#291)
+- split general settings into common/advanced and upgrade timezone picker (#250) (#284)
+- add local filesystem storage driver to avoid SQLite bloat (#240) (#287)
+- add one-click copy weekly learning report (#259) (#285)
+- filter question types by subject and support persisted collapsible filter panel (#242) (#282)
+- clarify AI text input vs non-AI manual entry copy on home page (#245) (#281)
+- add quick exam preset templates to ExamCreateForm (#253) (#280)
+- add interactive priority and per-user round-robin scheduling to AI concurrency queue (#244) (#278)
+- add quick view-as switching and default mobile core metrics in /admin (#254) (#277)
+- collapse channel routing by default in setup wizard AI step (#249) (#276)
+- hide empty BackgroundTasksButton and link to Import Tasks (#257) (#275)
+- support deleting uploaded original image on error items (#221) (#274)
+- add paperLevel dropdown to batch edit dialog (#262) (#273)
+- fallback on 5xx/connection errors with short cooldown circuit breaker (#243) (#271)
+- default adminOwnNotebookEnabled to false (#264) (#269)
+- 优化移动端拍照静默入库、收敛错题本操作并新增学生极简模式 (#267)
+- 增加管理员个人错题导航开关
+- 支持同一份试卷内单题原题与变式双向切换
+- 优化纸质复习流程，支持多选打印、答案文末集中显示与今日复习一键组卷
+- 识别任务与批次中支持放弃任意状态的单个任务
+- 图片存档二次压缩与全链路接入 MediaStorage（含导入导出与离线迁移）
+- 优化共享错题本在列表与选择器中的所属人标识展示
+- 预留账号扩展能力接口与设置/导航可见性扩展点
+- 新增错题本创建后钩子 NotebookCreateHook 扩展点
+- 抽象媒体存储接口 MediaStorage 并支持 S3 兼容对象存储
+- 默认开启 SQLite WAL 模式与 busy_timeout 并发调优
+- 补充 Mistral 与国内新推理模型思考等级规则及参数兼容
+- 补充常见模型输出上限并更新 Azure 默认显示模型
+- 新增百度千帆（ERNIE）渠道预设与输出上限配置
+- 新增腾讯混元（TokenHub）渠道预设与输出上限配置
+- 新增小米 MiMo 渠道预设与输出上限配置
+- 新增 OpenRouter 渠道预设并支持多模型家族思考等级推断
+- 新增 xAI Grok 渠道预设并适配 grok-4.* 参数与思考等级
+- 组卷新增题目来源（source）多选条件
+- 扩展多档位思考等级、按模型能力匹配及参数兼容处理
+- 页头新增管理员 view-as 身份切换菜单
+
+### 🛠 修复
+- resolve lint, TypeScript, and integration test failures on main (#293)
+- resolve TypeScript errors and test failures after batch PR merges (#288)
+- enforce db-write-queue for all business transactions (#251) (#283)
+- do not auto-display original figure on generated variant without new SVG (#237) (#272)
+- enforce auth and tagSet isolation on /api/tags/suggestions (#248) (#268)
+- mock errorItem and practiceRecord in notebooks integration test (#266)
+- harden admin/student view-as switching and session cleanup (#263)
+- 试卷离线 HTML 内嵌 KaTeX 样式与字体
+- 组卷按所选题型生成举一反三题目
+- 修复升级后继续显示旧图标
+- 固定 Windows 桌面端 NSIS 工具集为 0.0.0 以绕过 makensis.cmd 参数解析失败
+- 修复列表与引用块内多行块公式、转义定界符及中文加粗渲染
+- 修复 SQLite WAL 单连接校验与共享错题本选择器 E2E 用例
+- 修复 MediaStorage 接入后的 TypeScript 类型检查与构建失败问题
+- 迁移桌面端打包配置至 electron-builder v27
+- 更新 truncation 单测中的未收录示例模型名
+- 修复单测中证书校验禁用与文件竞争告警
+- 显式禁用 WebView 内容协议访问
+
+**完整变更**：https://github.com/margrop/wrong-notebook/compare/v2026.12.5...v2026.12.13
+
+## [2026.12.5](https://github.com/margrop/wrong-notebook/releases/tag/v2026.12.5) - 2026-12-05
+
+### ✨ 新功能
+- 优化顺序复习配图展示、原图内联展开与原题返回逻辑
+- 调整顶部导航顺序并前置识别任务入口
+- 统一错题与练习卡片尺寸并为无配图题目提供占位
+- 管理员可编辑题型讲解规则
+- 真题库题目支持批量编辑
+- 顺序复习前可选择本轮题数
+- 管理员支持修改用户角色与重置密码并补充 E2E
+- 安卓端适配深色模式并接管 window.open 外链
+- 平板触屏上传入口与裁剪画布适配外接键盘及手写笔
+- 平板组卷抽屉可点遮罩关闭并适配视口高度与关闭热区
+- 管理员看板汇总每个孩子的近7天新增、掌握率与待复习数
+- 新增飞牛OS上架三端截图自动采集脚本及说明文档
+- 管理员注销增加账号二次确认
+- MCP 支持按请求切换白名单账号
+- 优化手机端 SVG 播放器进度条与全屏安全区
+- 试卷作答拍照入口与框选热区、数字键盘
+- 优化手机端弹窗高度与多选悬浮栏
+- 优化题目核对返回定位并支持详情与校对页连续切换
+- 优化手机端裁剪画布、作答切图放大与热力图详情
+- 试卷作答照片逐题 AI 批改与人工修正
+- 将英文品牌显示名统一精简为 PonyNote
+- 将中文品牌显示名精简为小马错题本
+- 手机端校对保存栏与错题列表工具栏收敛
+- 学生端答案与解析默认折叠，管理员视角展开
+- 管理员集中创建孩子账户并按查看目标统计
+- 管理员登录后默认进入独立管理后台
+- 新增试卷逐题 AI 批改提示词与结构化判定
+- 优化手机端录题切换、退出确认、分页跳页与页头布局
+- 将错题本共享成员管理收进页头弹窗并支持回车邀请
+- 更新界面、各平台安装包与文档的品牌显示名为小马AI错题本
+- 新增双语 404 页面并清理 public 模板 SVG
+- 补齐复习卡片标签跳转与顺序复习查看原图/原题入口
+- 将数据备份与恢复从危险操作页签独立为数据与备份
+- 练习页支持回车提交答案、查看原题与移动端标题换行
+- 首页拍照与手动输入支持预选目标错题本并提示未保存校对
+- 学生账号隐藏删除入口并限制自助注销
+- 增强右上角分享的系统与浏览器原生适配及全选复制弹窗
+- 将右上角退出按钮改为分享并移至设置账户页
+- 更新各 AI 渠道默认模型到最新版本
+- 为 AiCompletion 增加保留期清理与定时调度
+- 为 MCP 端点增加鉴权失败与请求频率限流
+- 试卷拍照上传与作答区域配准
+- 打印定位二维码位置随题目区域保存
+- 试卷作答照片与切图数据模型及备份导入导出
+- 小问知识点与按小问口径薄弱统计
+- 小问逐问作答、批改与得分记录
+- 共享错题本接入组卷、复习、练习与统计
+- 共享错题本随备份导出与恢复
+- 错题本共享界面与文档
+- 错题本共享与成员权限模型
+- 按模型反馈配置各 AI 渠道的思考等级
+- exclude photo imports from print/export, keep question figures only
+- 多小问数据模型、识别拆分与人工修正
+- 千级批量操作分批提交、进度与失败重试
+- 试卷打印题目定位二维码与区域坐标
+- 错题列表筛选视图、跳页与位置恢复
+- MCP 暴露识别、重解与 AI 生成能力
+- MCP 增加批量错题管理与导入任务工具
+- MCP 增加组卷、试卷结果、复习选题与掌握统计工具
+- 备份导入导出支持自定义题型
+- 支持自定义题型管理与 AI 提示词接入
+- 试卷支持从共享真题库选题
+- 错题解析支持 AI 生成配图
+- 填空题留白按答案宽度自动扩展
+- 错题配图支持上传清晰图片
+- 错题详情题目与解析同屏显示
+- 组卷支持按指定题号出题
+- 生成题目多小问自动加圈码序号
+- 识别任务列表支持按状态筛选
+
+### 🛠 修复
+- 以会话级状态维护 view-as 身份并常驻顶部提示横幅
+- 修复裁剪原配图超限导致校对保存失败及字段提示缺失的问题
+- 切换学生账户后立即显示顶部视角提示条
+- 移除错题本无筛选时重复显示的总数行
+- 桌面版跟踪下载结果并提供数据目录入口
+- 解析卡片补充重新生成答案与解析按钮
+- 桌面端打包清单补齐主进程依赖模块并校验解包目录
+- .dockerignore 放行安卓夜间模式与多语言资源文件
+- 桌面端补齐运行时图标、日志轮转与 1366×768 窗口钳制
+- 批量导入面板卸载后中止轮询且不自动标记已读
+- 批量重标注任务异常释放句柄并按错题本互斥
+- 外联请求校验地址、限制超时与响应体大小
+- 标签迁移使用事务内年级节点并限定默认体系
+- 题库名称加唯一约束并让导入与重命名同事务
+- 屏幕截图异常路径释放 MediaStream 轨道并改用 i18n 文案
+- 重绘配图框选渲染完成后再释放 PreparedImage
+- 知识点重标注的小问文本不再注入 system 提示词
+- 带图试卷批改走识别渠道并统一图片不支持归类
+- 练习历史丢弃过期筛选响应并禁用重复分页
+- 错题详情切题丢弃过期响应与旧错误跳转
+- 修复 CI 模式下 E2E 缓存写回变量作用域错误并补充语法检查
+- 共享错题与错题本仅所有者或管理员可删除
+- 清空练习历史时重置错题掌握度
+- 错题更新在事务内复核乐观锁
+- 备份导入共享改为待接受邀请并隐藏邮箱枚举统计
+- 只读与被移除共享成员不再改写他人错题掌握度
+- 按错题本共享角色校验 MCP AI 与练习工具访问
+- 统一 AI JSON 提取并容错 LaTeX、嵌套代码块与思考块
+- 按 data URL 声明解析图片 MIME 类型
+- 加固语言上下文的存储异常与英文包重试
+- 修复只读卡片AI操作未隐藏与手机端校对保存栏被导航遮挡
+- 为作答照片与错题更新补充请求体及字段上限
+- 错题本删除改为原子条件删除避免级联清空
+- 个人导出按错题本归属过滤共享成员题目
+- 补齐 Linux deb 依赖并说明 AppImage 沙箱限制
+- 桌面端退出等待服务进程结束并修复启动期生命周期
+- npm 发布日志落盘并保留 npm publish 退出码
+- 切换孩子账户整页跳转的 lint 忽略说明
+- 修复安卓 Prisma 引擎 16KB 对齐校验多行输出语法错误
+- Docker 构建上下文放行新增安卓单元测试依赖文件
+- 适配安卓 16KB 内存页并在启动轮询校验版本号
+- 修复安卓报错页长日志顶出重试按钮与配置页顶部裁切
+- 修复安卓文件过滤退化、拍照状态与预测性返回及下载失败提示
+- 修复安卓单机版服务端停止竞态与升级解压原子性
+- Docker 构建上下文保留单元测试所需的配置与安卓安全文件
+- 修复群晖套件健康状态误判并加固 NAS 证书目录与日志轮转
+- docker 入口脚本迁移与种子改以运行用户执行
+- 桌面壳绕过系统代理直连本机并补充崩溃恢复
+- 收紧桌面壳站内新窗口导航与渲染进程权限并隔离宿主环境变量
+- 加固安卓 WebView 桥接同源校验与外链协议白名单
+- 镜像改用空 config 目录并整改 HTTPS compose 与文档
+- 自签名证书补齐 SAN 与合理有效期并修复 set -e 失败告警
+- 约束平板竖屏下设置弹窗宽度与页签间距避免超出视口
+- 修复平板竖屏设置弹窗页签溢出并补充宽度断言
+- 补齐列表位置测试 jsdom 环境声明并在 Docker 构建保留 packaging/npm
+- 修复深色模式下试卷打印预览外层纯白背景
+- 修复启动器参数解析、CLI 帮助与 Node 版本检查顺序
+- 修复平板管理员用户表裁切并优化多题预览双栏对照
+- 修复平板竖屏导航、设置页签、筛选行与校对布局
+- 清理前端硬编码文案并按语言显示年级与分值括号
+- 修复 iOS 表单自动放大与大图查看器关闭越界
+- 多小问录入得分输入使用唯一 id
+- 试卷失败题目重试增加提交锁
+- 真题库搜索改为回车触发并加固重命名删除
+- 试卷与错题写操作防连点并补齐失败提示
+- 后台任务表按用户上限裁剪防磁盘膨胀，修复 TTS 缓存并发写盘临时文件冲突
+- 收紧 /api/settings 顶层白名单与 TTS 协议校验，为 /api/logs/frontend 补充限流与体积上限
+- 为注册、初始化与用户资料接口补充密码及昵称长度上限
+- 修复 MCP_USER_EMAIL 非唯一匹配导致的目标账号错配
+- 收紧 Openclaw 用户名密码认证的锁定、枚举与重名处理
+- 为云端语音合成补充按用户频控并兼容共享错题任务目标
+- 加固 OAuth 凭据落盘并去重遥测调度
+- 改密校验旧密码并按 view-as 隔离账号写操作
+- 恢复缓存按账号隔离并拒绝未认证登记
+- 加固 SVG 净化的斜杠 href 与动画改写防护
+- 同步 MCP 共享错题本读写权限
+- 修复 NAS 套件版本号撞车并补齐群晖入口字段
+- 加固 DOCX 解压防 Zip 炸弹与 OpenClaw 响应体超时
+- 只读共享成员不再改写错题所有者掌握度
+- 收紧客户端 IP 代理头信任策略与大小写读取
+- 认证 Cookie 判定函数改名避免 ESLint Hook 规则误判
+- 修复单题重生成额度扣除顺序、重试任务残留与卷别自迁移
+- 校验原题图片地址并限制 GeoGebra 命令长度
+- 修复管理端用户接口泄露密码哈希、HTTP 查看失效与恢复出厂漏清表
+- 修复测试文件中的 TypeScript 类型检查错误
+- 共享错题本只读成员在详情页隐藏全部写操作入口
+- 桌面壳外链仅放行 http/https 并严格按 origin 校验
+- 配置写入在 NTFS 瞬时重命名错误下重试并清理临时文件
+- 试卷打印页加载失败展示错误态与返回试卷入口
+- 为 AI 输出上限降级重试增加次数上限与递减守卫
+- 补齐 AI 截断与图片错误码并修正连接测试 404 归类
+- 备份完整导出协作者复习计划并校验作答照片
+- 飞牛OS 停服等待进程退出并轮转日志
+- 修复 QNAP 数据目录丢失、健康检查与密钥暴露
+- 修复 HTTPS 代理 502、转发头与非 root 端口
+- 修复 Docker 默认弱密钥、健康检查端口与版本检测
+- 修复禁用账号无密码枚举与生产环境 NextAuth debug
+- 防护备份导入解压炸弹与畸形文件并返回 400
+- 修复共享错题本移除成员后的权限升格与清空越权
+- 列表加载失败展示错误提示与重试入口
+- 修复试卷作答照片连续上传页号覆盖与题号偏移
+- 标签建议接口复用统一年级学段规则以支持大学与课标高中
+- 修复题型筛选与错题导出 E2E 选择器及文案不匹配
+- 详情页局部更新后刷新冲突校验版本
+- 补齐配图导出字段与文档测试
+- 保留历史题目的配图兜底并统一 JSON 导出行为
+- 规范多行块级公式定界符以兼容 remark-math 渲染 (#75)
+- 改用逐标签扫描移除 SVG 危险元素，消除不完全多字符净化告警
+- 遥测外发前与读取配置时校验收集服务地址合法性
+- 逐标签剥离 SVG 事件属性，修复不完全多字符净化告警
+- 修复合并解析配图后导致 CI 构建失败的类型错误
+- 修复威联通 QPKG 安装到 75% 报错失败的问题
+- 标签解析复用无归属的旧自定义标签
+- 错题关键字搜索匹配知识点标签
+- AI 重新识别保留旧字段中的自定义知识点
+- 共享题库导入支持同时写入错题本
+
+**完整变更**：https://github.com/margrop/wrong-notebook/compare/v2026.11.28...v2026.12.5
+
 ## [2026.11.28](https://github.com/margrop/wrong-notebook/releases/tag/v2026.11.28) - 2026-11-28
 
 ### ✨ 新功能

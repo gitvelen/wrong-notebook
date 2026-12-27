@@ -1,4 +1,5 @@
 import type { VendorConfig, VendorProviderId } from '../ai/vendor-presets';
+import type { ThinkingLevel, ThinkingPolicyConfig } from '../ai/thinking-level';
 import type { MiniMaxCodeConfig } from '../minimax-code/constants';
 import type { TtsConfig } from '../tts/constants';
 import type { QuestionNumbering } from '../seq-no/seq-no-format';
@@ -13,6 +14,8 @@ export interface OpenAIInstance {
     apiKey: string;
     baseUrl: string;
     model: string;
+    /** 思考等级：按模型列表反馈的能力显示；空表示沿用服务端默认 */
+    thinkingLevel?: ThinkingLevel;
 }
 
 // MiniMax、GLM 等国产大模型官方渠道（OpenAI 兼容接口），每个渠道一组配置
@@ -57,6 +60,10 @@ export interface AppConfig extends VendorConfigs {
     questionNumbering?: QuestionNumbering;
     /** AI 配图比对校正：重绘配图后把原图与结果并排交给 AI 比对并修正差异；默认关闭，每张配图会多一次带图片的 AI 调用 */
     figureReview?: boolean;
+    /** 学生端答案与解析默认折叠，避免直接看到解析；管理员可关闭，管理员视角始终展开 */
+    collapseAnswersForStudents?: boolean;
+    /** 学生端专注防误触模式：隐藏学生编辑/重识/删除按钮并在展开答案前二次确认，默认关闭 */
+    studentFocusMode?: boolean;
     /** 管理员完成（或跳过）安装向导的时间，ISO 字符串；未设置时新安装会自动进入向导 */
     setupCompletedAt?: string;
     openai?: {
@@ -67,6 +74,7 @@ export interface AppConfig extends VendorConfigs {
         apiKey?: string;
         baseUrl?: string;
         model?: string;
+        thinkingLevel?: ThinkingLevel;
     };
     azure?: {
         apiKey?: string;
@@ -74,12 +82,14 @@ export interface AppConfig extends VendorConfigs {
         deploymentName?: string; // 部署名称
         apiVersion?: string;     // API 版本
         model?: string;          // 显示用模型名
+        thinkingLevel?: ThinkingLevel;
     };
     // Anthropic 及兼容接口（baseUrl 不含 /v1，如 https://api.anthropic.com）
     anthropic?: {
         apiKey?: string;
         baseUrl?: string;
         model?: string;
+        thinkingLevel?: ThinkingLevel;
     };
     // MiniMax Code OAuth 渠道（中国站）：模型与自动签到开关；登录凭据另存于 minimax-code.json
     minimaxCode?: MiniMaxCodeConfig;
@@ -92,15 +102,25 @@ export interface AppConfig extends VendorConfigs {
     routing?: {
         /** 图片识别（OCR、配图重绘、图片分题、带图重新解题）使用的渠道 */
         vision?: AiProviderId | '';
+        /** 图片识别使用的模型覆盖；留空时使用所选识别渠道的默认模型 */
+        visionModel?: string;
         /** 纯文本分析（解题、举一反三、判分、知识点等）使用的渠道 */
         text?: AiProviderId | '';
+        /** 文本分析使用的模型覆盖；留空时使用所选文本渠道的默认模型 */
+        textModel?: string;
         /** 主渠道返回额度不足、鉴权失败或不支持图片时自动切换的渠道 */
         fallback?: AiProviderId | '';
+        /** 备用渠道使用的模型覆盖；留空时使用所选备用渠道的默认模型 */
+        fallbackModel?: string;
     };
+    /** 按 AI 任务类型分档配置思考强度（全局策略预设 + 按任务组覆盖） */
+    thinking?: ThinkingPolicyConfig;
     prompts?: {
         analyze?: string;
         similar?: string;
         reanswer?: string;
+        /** 管理员对内置题型讲解规则的覆盖，键为规则 id；留空使用源码默认规则 */
+        teachingRules?: Record<string, { zh?: string; en?: string }>;
     };
     timeouts?: {
         analyze?: number; // 毫秒

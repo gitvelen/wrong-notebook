@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * 安卓 App 的 bridge.js：导出文件分块交给原生写入临时文件，并等待原生保存结果，
  * 避免整份文件转成 data URL 一次性跨 JS 桥造成内存峰值或 App 被系统回收。
@@ -19,6 +20,7 @@ interface BridgeMethods {
     abortSaveFile: Mock;
     print: Mock;
     changeServer: Mock;
+    notifyDownloadFailed: Mock;
 }
 
 let bridge: BridgeMethods;
@@ -44,6 +46,7 @@ beforeAll(() => {
         abortSaveFile: vi.fn(),
         print: vi.fn(),
         changeServer: vi.fn(),
+        notifyDownloadFailed: vi.fn(),
     };
     bridgeWindow().WrongNotebookAndroid = bridge;
     new Function(BRIDGE_SCRIPT)();
@@ -101,5 +104,18 @@ describe("安卓导出文件桥", () => {
         expect(bridge.beginSaveFile).toHaveBeenCalledWith("wrong-notebook-export.json", "application/json");
 
         bridgeWindow().__wrongNotebookOnSaveResult!(true, false, "wrong-notebook-export.json");
+    });
+
+    it("拉取下载内容失败时通知原生提示，不再静默失败", async () => {
+        vi.stubGlobal("fetch", vi.fn(async () => {
+            throw new Error("network down");
+        }));
+        const anchor = document.createElement("a");
+        anchor.href = "blob:http://127.0.0.1/export";
+        anchor.setAttribute("download", "wrong-notebook-export.json");
+        anchor.click();
+        await vi.waitFor(() => expect(bridge.notifyDownloadFailed).toHaveBeenCalled());
+        expect(bridge.beginSaveFile).not.toHaveBeenCalled();
+        vi.unstubAllGlobals();
     });
 });

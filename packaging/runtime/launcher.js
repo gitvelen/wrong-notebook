@@ -25,13 +25,37 @@ function parseArgs(argv) {
     const opts = {};
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
-        const [key, inline] = arg.split('=', 2);
-        const next = () => (inline !== undefined ? inline : argv[++i]);
-        if (key === '--port' || key === '-p') opts.port = next();
-        else if (key === '--host' || key === '-H') opts.host = next();
-        else if (key === '--data-dir' || key === '-d') opts.dataDir = next();
+        // 用 indexOf 而不是 split('=', 2)：值本身可能含等号（如 --data-dir=/srv/a=b/data）
+        const separator = arg.indexOf('=');
+        const key = separator === -1 ? arg : arg.slice(0, separator);
+        let value = separator === -1 ? undefined : arg.slice(separator + 1);
+        if (key === '--port' || key === '-p' || key === '--host' || key === '-H' || key === '--data-dir' || key === '-d') {
+            if (value === undefined) {
+                if (i + 1 >= argv.length) throw new Error(`${key} 缺少参数值`);
+                value = argv[++i];
+            }
+            if (!value) throw new Error(`${key} 缺少参数值`);
+            if (key === '--port' || key === '-p') opts.port = value;
+            else if (key === '--host' || key === '-H') opts.host = value;
+            else opts.dataDir = value;
+        } else {
+            throw new Error(`未知参数：${arg}`);
+        }
+    }
+    if (opts.port !== undefined) {
+        if (!/^\d+$/.test(opts.port) || Number(opts.port) < 1 || Number(opts.port) > 65535) {
+            throw new Error(`端口必须是 1-65535 的整数，当前为 ${opts.port}`);
+        }
     }
     return opts;
+}
+
+/** 安装包依赖 Module.registerHooks（Node.js 22.15+），在任何数据库操作前先校验 */
+function assertNodeVersion() {
+    const Module = require('node:module');
+    if (typeof Module.registerHooks !== 'function') {
+        throw new Error(`需要 Node.js 22.15 或更高版本（当前 ${process.version}）`);
+    }
 }
 
 function defaultDataDir() {
@@ -113,10 +137,8 @@ function ensurePrismaClient(env) {
  * 飞牛OS 打包也不接受符号链接，因此安装包不带这些链接，改为在解析失败时去掉哈希后缀再解析。
  */
 function installExternalAliasResolver() {
+    assertNodeVersion();
     const Module = require('node:module');
-    if (typeof Module.registerHooks !== 'function') {
-        throw new Error(`需要 Node.js 22.15 或更高版本（当前 ${process.version}）`);
-    }
     const alias = /^((?:@[^/]+\/)?[^/]+)-[0-9a-f]{16}(\/.*)?$/;
     // 同时作用于 require 和 import（bcryptjs 3 为 ESM，由 import() 加载）
     Module.registerHooks({
@@ -132,33 +154,68 @@ function installExternalAliasResolver() {
     });
 }
 
+const IGNORED_CACHE_DIR_VALUES = new Set(['true', 'false', '1', '0']);
+
 /**
- * 安装包只保留 .prisma/client 里的一份查询引擎，让 Prisma CLI 也使用它，避免运行迁移时联网下载
+ * Prisma CLI（find-cache-dir）默认在 cwd 下的 node_modules/.cache/prisma 创建缓存目录；
+ * Windows 安装到 Program Files 等只读目录时会报 EPERM，显式指向可写的数据目录。
  */
-function useBundledQueryEngine(env) {
-    if (env.PRISMA_QUERY_ENGINE_LIBRARY) return;
-    try {
-        const clientDir = path.dirname(require.resolve('.prisma/client/index.js', { paths: [APP_DIR] }));
-        const engine = fs.readdirSync(clientDir).find((name) => /^(lib)?query_engine-.*\.node$/.test(name));
-        if (engine) env.PRISMA_QUERY_ENGINE_LIBRARY = path.join(clientDir, engine);
-    } catch {
-        // npm 安装且尚未生成 Prisma Client 时交给 Prisma 自行查找
+function resolveCacheEnv(dataDir, baseEnv = process.env) {
+    const cacheDir = path.join(dataDir, '.cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const rawCacheDir = baseEnv.CACHE_DIR;
+    const validCacheDir = rawCacheDir && !IGNORED_CACHE_DIR_VALUES.has(rawCacheDir) ? rawCacheDir : cacheDir;
+    return {
+        CACHE_DIR: validCacheDir,
+        XDG_CACHE_HOME: baseEnv.XDG_CACHE_HOME || cacheDir,
+    };
+}
+
+/**
+ * 安装包只保留 .prisma/client 里的一份查询引擎及 @prisma/engines 内的 schema 引擎，
+ * 让 Prisma CLI 直接使用它们，避免运行迁移时联网下载或写入只读安装目录的缓存。
+ */
+function useBundledEngines(env, appDir = APP_DIR) {
+    if (!env.PRISMA_QUERY_ENGINE_LIBRARY) {
+        try {
+            const clientDir = path.dirname(require.resolve('.prisma/client/index.js', { paths: [appDir] }));
+            const engine = fs.readdirSync(clientDir).find((name) => /^(lib)?query_engine-.*\.node$/.test(name));
+            if (engine) env.PRISMA_QUERY_ENGINE_LIBRARY = path.join(clientDir, engine);
+        } catch {
+            // npm 安装且尚未生成 Prisma Client 时交给 Prisma 自行查找
+        }
+    }
+    if (!env.PRISMA_SCHEMA_ENGINE_BINARY) {
+        try {
+            const enginesDir = path.dirname(require.resolve('@prisma/engines/package.json', { paths: [appDir] }));
+            const engine = fs.readdirSync(enginesDir).find(
+                (name) => name.startsWith('schema-engine-') && !/\.(gz|sha256|sig)$/.test(name),
+            );
+            if (engine) env.PRISMA_SCHEMA_ENGINE_BINARY = path.join(enginesDir, engine);
+        } catch {
+            // npm 安装且尚未安装引擎时交给 Prisma 自行查找
+        }
     }
 }
 
 function prepare(options = {}) {
+    assertNodeVersion();
     const dataDir = path.resolve(options.dataDir || defaultDataDir());
     const configDir = path.join(dataDir, 'config');
     fs.mkdirSync(configDir, { recursive: true });
 
+    const cacheEnv = resolveCacheEnv(dataDir);
     const dbFile = path.join(dataDir, 'wrong-notebook.db');
     const version = appVersion();
     const env = {
         ...process.env,
+        ...cacheEnv,
         NODE_ENV: 'production',
         NEXT_TELEMETRY_DISABLED: '1',
         DATABASE_URL: sqliteUrl(dbFile),
         CONFIG_DIR: configDir,
+        MEDIA_STORAGE_DRIVER: process.env.MEDIA_STORAGE_DRIVER || 'local',
+        MEDIA_LOCAL_DIR: process.env.MEDIA_LOCAL_DIR || path.join(dataDir, 'media'),
         NEXTAUTH_SECRET: process.env.NEXTAUTH_SECRET || ensureSecret(dataDir),
         AUTH_TRUST_HOST: process.env.AUTH_TRUST_HOST || 'true',
         PRESERVE_EXISTING_DATA: 'true',
@@ -170,7 +227,7 @@ function prepare(options = {}) {
     };
 
     ensurePrismaClient(env);
-    useBundledQueryEngine(env);
+    useBundledEngines(env);
 
     if (!fs.existsSync(dbFile) || fs.statSync(dbFile).size === 0) {
         const seed = path.join(APP_DIR, 'prisma', 'seed.db');
@@ -185,7 +242,15 @@ function prepare(options = {}) {
         throw new Error('数据库迁移失败，已停止启动');
     }
     // 增量补齐语文课程与大学年级根节点，保留已有标签和题目关联
-    for (const script of ['seed-chinese-primary.js', 'seed-university-grades.js']) {
+    let startupSeeds = ['seed-chinese-primary.js', 'seed-university-grades.js'];
+    try {
+        const manifestFile = path.join(APP_DIR, 'dist-scripts', 'scripts', 'runtime-scripts.manifest.json');
+        if (fs.existsSync(manifestFile)) {
+            const parsed = JSON.parse(fs.readFileSync(manifestFile, 'utf-8'));
+            if (Array.isArray(parsed.startupSeed) && parsed.startupSeed.length > 0) startupSeeds = parsed.startupSeed;
+        }
+    } catch { /* fallback to default startupSeeds */ }
+    for (const script of startupSeeds) {
         const seeded = spawnSync(process.execPath, [path.join(APP_DIR, 'dist-scripts', 'scripts', script)], {
             cwd: APP_DIR,
             env,
@@ -198,20 +263,25 @@ function prepare(options = {}) {
     return { dataDir, dbFile, env, version };
 }
 
+/** 启动提示：server.js 监听成功前只说明“正在启动”，避免端口被占用时误导用户以为服务已就绪 */
+function startupHint(host, port) {
+    const shownHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
+    return `[wrong-notebook] 正在启动服务，监听地址：http://${shownHost}:${port}`;
+}
+
 function start(options = {}) {
     const { dataDir, env, version } = prepare(options);
     const port = String(options.port || process.env.PORT || DEFAULT_PORT);
     const host = options.host || process.env.HOSTNAME || '0.0.0.0';
     Object.assign(process.env, env, { PORT: port, HOSTNAME: host });
     console.log(`[wrong-notebook] v${version} 数据目录：${dataDir}`);
-    const shownHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
-    console.log(`[wrong-notebook] 访问地址：http://${shownHost}:${port}`);
+    console.log(startupHint(host, port));
     installExternalAliasResolver();
     // standalone 的 server.js 会切换工作目录到自身所在目录并监听 PORT/HOSTNAME
     require(path.join(APP_DIR, 'server.js'));
 }
 
-module.exports = { prepare, start, parseArgs, defaultDataDir, sqliteUrl, ensureSecret };
+module.exports = { prepare, start, parseArgs, assertNodeVersion, defaultDataDir, sqliteUrl, ensureSecret, startupHint, resolveCacheEnv, useBundledEngines };
 
 if (require.main === module) {
     try {

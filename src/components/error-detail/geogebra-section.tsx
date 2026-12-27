@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Box, Loader2 } from "lucide-react";
-import { GeogebraDemo } from "@/components/geogebra-demo";
+import dynamic from "next/dynamic";
+
+const GeogebraDemo = dynamic(() => import("@/components/geogebra-demo").then((m) => m.GeogebraDemo), { ssr: false });
 import { Button } from "@/components/ui/button";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { apiClient, ApiError } from "@/lib/api-client";
@@ -16,10 +18,12 @@ interface GeogebraSectionProps {
     errorItemId: string;
     commands?: string | null;
     onUpdate: UpdateErrorItem;
+    /** 共享只读成员：仅展示演示，隐藏生成/重绘/保存/删除入口 */
+    readOnly?: boolean;
 }
 
 /** GeoGebra 动态演示：已有命令时显示演示，否则提供由 AI 生成的入口 */
-export function GeogebraSection({ errorItemId, commands, onUpdate }: GeogebraSectionProps) {
+export function GeogebraSection({ errorItemId, commands, onUpdate, readOnly = false }: GeogebraSectionProps) {
     const { t } = useLanguage();
     const [analyzing, setAnalyzing] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -84,7 +88,7 @@ export function GeogebraSection({ errorItemId, commands, onUpdate }: GeogebraSec
     };
 
     if (commands) {
-        return <GeogebraDemo commands={commands} height={700} showToolBar={true} showAlgebraInput={false} showMenuBar={false} onRegenerate={handleAnalyze} onSaveCommands={handleSaveCommands} onDelete={handleDelete} />;
+        return <GeogebraDemo commands={commands} height={700} showToolBar={true} showAlgebraInput={false} showMenuBar={false} onRegenerate={readOnly ? undefined : handleAnalyze} onSaveCommands={readOnly ? undefined : handleSaveCommands} onDelete={readOnly ? undefined : handleDelete} />;
     }
 
     const busy = analyzing || !!taskRunning;
@@ -92,9 +96,11 @@ export function GeogebraSection({ errorItemId, commands, onUpdate }: GeogebraSec
         <div className="rounded-lg border border-dashed p-4">
             <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-sm text-muted-foreground"><Box className="h-4 w-4" /><span>{t.geogebra.title}</span></div>
-                <Button variant="outline" size="sm" onClick={handleAnalyze} disabled={busy}>
-                    {busy ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />{t.geogebra.analyzing}</> : <><Box className="mr-2 h-4 w-4" />{t.geogebra.generate}</>}
-                </Button>
+                {!readOnly && (
+                    <Button variant="outline" size="sm" onClick={handleAnalyze} disabled={busy}>
+                        {busy ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />{t.geogebra.analyzing}</> : <><Box className="mr-2 h-4 w-4" />{t.geogebra.generate}</>}
+                    </Button>
+                )}
             </div>
             {error && <p className="text-xs text-muted-foreground mt-2">{error}</p>}
             <p className="text-xs text-muted-foreground mt-2">{t.geogebra.hint}</p>

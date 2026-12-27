@@ -81,6 +81,16 @@ afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
+describe('凭据落盘', () => {
+    it('原子写入后只保留状态文件且权限为 0600', () => {
+        saveAccount();
+
+        expect(fs.readdirSync(dir)).toEqual(['minimax-code.json']);
+        const mode = fs.statSync(path.join(dir, 'minimax-code.json')).mode & 0o777;
+        expect(mode).toBe(0o600);
+    });
+});
+
 describe('权限', () => {
     it('未登录返回 401，普通用户返回 403', async () => {
         mocks.getServerSession.mockResolvedValue(null);
@@ -156,7 +166,9 @@ describe('GET /api/minimax-code', () => {
 
     it('立即签到并在状态中显示今天的签到记录', async () => {
         saveAccount();
-        mocks.fetchCheckinStatus.mockResolvedValue({ checkedToday: false, streakDays: 2, points: 800, bonusPoints: 400 });
+        mocks.fetchCheckinStatus
+            .mockResolvedValueOnce({ checkedToday: false, streakDays: 2, points: 800, bonusPoints: 400 })
+            .mockResolvedValue({ checkedToday: true, streakDays: 3, points: 800, bonusPoints: 400 });
         mocks.claimCheckin.mockResolvedValue({ status: 'checked-in', points: 1200, streakDays: 3 });
         mocks.fetchCredits.mockResolvedValue({ total: 3600, free: 3600, purchased: 0, plan: null });
 

@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Shapes } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ImageCropper } from "@/components/image-cropper";
+import dynamic from "next/dynamic";
+
+const ImageCropper = dynamic(() => import("@/components/image-cropper").then((m) => m.ImageCropper), { ssr: false });
 import { useLanguage } from "@/contexts/LanguageContext";
 import { apiClient, ApiError } from "@/lib/api-client";
 import { toast } from "@/lib/feedback";
@@ -14,7 +16,7 @@ import type { ImageRegion } from "@/lib/image-crop";
 import { ImageDecodeError, prepareImage, renderRegion } from "@/lib/image-pipeline";
 import type { PreparedImage } from "@/lib/image-pipeline";
 
-type FigureResult = { hasFigure: boolean; figureSvg: string | null };
+type FigureResult = { hasFigure: boolean; figureSvg: string | null; figureImage?: string | null; figureSource?: string };
 
 interface RegenerateFigureCommonProps {
     /** 当前题目原图；提供时先框选配图区域再交给 AI */
@@ -48,7 +50,12 @@ export function RegenerateFigureButton({
     const target = targetProp ?? `error-item:${errorItemId}:figure`;
     const defaultReload = useCallback(async () => {
         const item = await apiClient.get<FigureResult>(`/api/error-items/${errorItemId}`);
-        return { hasFigure: item.hasFigure, figureSvg: item.figureSvg };
+        return {
+            hasFigure: item.hasFigure,
+            figureSvg: item.figureSvg,
+            ...(item.figureImage !== undefined ? { figureImage: item.figureImage } : {}),
+            ...(item.figureSource !== undefined ? { figureSource: item.figureSource } : {}),
+        };
     }, [errorItemId]);
     const reloadFigure = reloadProp ?? defaultReload;
     const { running: taskRunning, refresh } = useRunningTask(target);
@@ -115,12 +122,13 @@ export function RegenerateFigureButton({
     const handleRegions = async (regions: ImageRegion[]) => {
         const source = prepared;
         if (!source || regions.length === 0) return;
-        setPrepared(null);
         try {
+            // 先完成框选渲染（含降采样重试），再清空 prepared 让 cleanup 释放 ImageBitmap
             const rendered = await renderRegion(source, regions[0]);
-            source.dispose();
+            setPrepared(null);
             await regenerate(rendered.dataUrl);
         } catch (error) {
+            setPrepared(null);
             frontendLogger.error("[RegenerateFigure]", "Failed to crop figure", { error });
             toast.error(t.figure.failed);
         }

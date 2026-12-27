@@ -5,6 +5,8 @@ import { withUser } from "@/lib/api-handler";
 import type { AuthenticatedContext } from "@/lib/api-handler";
 import { createLogger } from "@/lib/logger";
 import { masteryStatusOf } from "@/lib/mastery-status";
+import { errorItemAccessSelect, resolveErrorItemRole } from "@/lib/notebook-access";
+import { toClientMediaUrl } from "@/lib/media/persist";
 
 const logger = createLogger('api:error-items:practice-records');
 
@@ -21,7 +23,7 @@ export const GET = withUser(async (_req: Request, { user, params }: RouteContext
         const item = await prisma.errorItem.findUnique({
             where: { id },
             select: {
-                userId: true,
+                ...errorItemAccessSelect(user.id),
                 masteryLevel: true,
                 masteryProbability: true,
                 masteryReason: true,
@@ -42,6 +44,8 @@ export const GET = withUser(async (_req: Request, { user, params }: RouteContext
                         mistakeAnalysis: true,
                         originalImageUrl: true,
                         figureSvg: true,
+                        subResults: true,
+                        score: true,
                         createdAt: true,
                         examQuestion: { select: { paperId: true, order: true, paper: { select: { title: true } } } },
                     },
@@ -52,17 +56,18 @@ export const GET = withUser(async (_req: Request, { user, params }: RouteContext
         if (!item) {
             return notFound("Item not found");
         }
-        if (item.userId !== user.id) {
+        if (!resolveErrorItemRole(user.id, item)) {
             return forbidden("Not authorized to access this item");
         }
 
-        const { userId: _userId, practiceRecords, ...mastery } = item;
+        const { userId: _userId, subjectId: _subjectId, subject: _subject, practiceRecords, ...mastery } = item;
         return NextResponse.json({
             ...mastery,
-            masteryStatus: masteryStatusOf(practiceRecords.length, mastery.masteryProbability, user.masteryThreshold),
+            masteryStatus: masteryStatusOf(practiceRecords.length, mastery.masteryProbability, user.masteryThreshold, mastery.masterySource, mastery.masteryLevel),
             masteryThreshold: user.masteryThreshold,
             records: practiceRecords.map(({ examQuestion, ...record }) => ({
                 ...record,
+                originalImageUrl: toClientMediaUrl(record.originalImageUrl),
                 exam: examQuestion
                     ? { paperId: examQuestion.paperId, order: examQuestion.order, title: examQuestion.paper.title }
                     : null,

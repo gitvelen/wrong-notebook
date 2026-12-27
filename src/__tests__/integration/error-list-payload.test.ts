@@ -20,7 +20,7 @@ vi.mock('next-auth', () => ({
 }));
 vi.mock('@/lib/auth', () => ({ authOptions: {} }));
 
-import { GET } from '@/app/api/error-items/list/route';
+import { GET, POST } from '@/app/api/error-items/list/route';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
 
@@ -86,6 +86,9 @@ describe('错题列表大字段与打印回归（真实 SQLite）', () => {
             for (const field of ['originalImageUrl', 'ocrText', 'answerText', 'analysis', 'figureSvg', 'svgAnimation', 'svgAnimationEn', 'lastPractice', '_count']) {
                 expect(Object.keys(item)).not.toContain(field);
             }
+            // 卡片缩略图只带更新时间与是否有配图，不把原图 base64 放进列表响应
+            expect(Object.keys(item)).toContain('updatedAt');
+            expect(Object.keys(item)).toContain('hasFigure');
         }
         expect(Buffer.byteLength(text)).toBeLessThan(12 * 1024);
     });
@@ -129,6 +132,20 @@ describe('错题列表大字段与打印回归（真实 SQLite）', () => {
         expect(text).not.toContain('base64');
         // 52 张 128 KiB 原图若随列表返回会超过 6 MiB
         expect(Buffer.byteLength(text)).toBeLessThan(64 * 1024);
+    });
+
+    it('按指定 ID 列表获取打印视图时保持传入顺序并隔离其他用户题目', async () => {
+        const response = await POST(new Request('http://localhost/api/error-items/list', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids: ['question-5', 'private', 'question-1', 'question-5'] }),
+        }));
+        expect(response.status).toBe(200);
+        const data = await response.json();
+        expect(data.total).toBe(2);
+        expect(data.items.map((item: { id: string }) => item.id)).toEqual(['question-5', 'question-1']);
+        expect(data.items[0].originalImageUrl).toMatch(/^\/api\/error-items\/question-5\/image\?v=\d+$/);
+        expect(data.items[1].masteryStatus).toBe('mastered');
     });
 
     it('未登录时不能获取列表或打印内容', async () => {

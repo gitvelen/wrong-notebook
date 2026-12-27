@@ -1,21 +1,25 @@
 import { isAnswerSpaceMode } from "@/lib/exam/exam-answer-space";
+import { isAnswerPlacement } from "@/components/print-preview/print-options";
 import type { PrintDisplayOptions } from "@/components/print-preview/print-options";
 
 /** 错题打印显示选项在本机浏览器中的保存键 */
 export const PRINT_OPTIONS_STORAGE_KEY = "print-preview-options";
 
 export const DEFAULT_PRINT_OPTIONS: PrintDisplayOptions = {
-    showQuestionText: false,
-    // 旧版本总是带原图；新增开关默认保持原行为
+    // 文字模式默认开启：题干自带的配图随文字打印，不再默认把拍照原图铺满纸张
+    showQuestionText: true,
+    // 旧版本总是带原图；新增开关保留，仅控制文字模式无配图时的原图补充
     showOriginalImage: true,
     showAnswers: false,
     showAnalysis: false,
+    answerPlacement: "inline",
     showTags: false,
     imageScale: 70,
     answerSpace: "auto",
+    compactLayout: false,
 };
 
-const BOOLEAN_KEYS = ["showQuestionText", "showOriginalImage", "showAnswers", "showAnalysis", "showTags"] as const;
+const BOOLEAN_KEYS = ["showQuestionText", "showOriginalImage", "showAnswers", "showAnalysis", "showTags", "compactLayout"] as const;
 
 /** 解析本地保存的显示选项；字段缺失或不合法时回退默认值 */
 export function parseStoredPrintOptions(raw: string | null): PrintDisplayOptions {
@@ -36,6 +40,7 @@ export function parseStoredPrintOptions(raw: string | null): PrintDisplayOptions
         result.imageScale = Math.min(100, Math.max(30, Math.round(stored.imageScale)));
     }
     if (isAnswerSpaceMode(stored.answerSpace)) result.answerSpace = stored.answerSpace;
+    if (isAnswerPlacement(stored.answerPlacement)) result.answerPlacement = stored.answerPlacement;
     return result;
 }
 

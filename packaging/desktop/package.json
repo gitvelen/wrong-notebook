@@ -13,8 +13,11 @@
   "private": true,
   "type": "commonjs",
   "devDependencies": {
-    "electron": "45.0.0",
-    "electron-builder": "26.18.0"
+    "electron": "45.8.2",
+    "electron-builder": "27.0.0-alpha.18"
+  },
+  "overrides": {
+    "tar": "^8.1.3"
   },
   "build": {
     "appId": "io.github.margrop.wrongnotebook",
@@ -24,27 +27,10 @@
       "buildResources": "."
     },
     "asar": false,
-    "files": [
-      "main.js",
-      "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "server",
-        "to": "server",
-        "filter": [
-          "**/*"
-        ]
-      },
-      {
-        "from": "server/node_modules",
-        "to": "server/node_modules",
-        "filter": [
-          "**/*"
-        ]
-      }
-    ],
     "icon": "icon.png",
+    "toolsets": {
+      "nsis": "0.0.0"
+    },
     "win": {
       "target": [
         {
@@ -64,7 +50,7 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "shortcutName": "错题本",
+      "shortcutName": "小马错题本",
       "artifactName": "WrongNotebook-Win-Setup-${version}-${arch}.${ext}"
     },
     "portable": {
@@ -72,8 +58,10 @@
     },
     "mac": {
       "category": "public.app-category.education",
-      "identity": "-",
-      "hardenedRuntime": false,
+      "sign": {
+        "identity": "-",
+        "hardenedRuntime": false
+      },
       "target": [
         "dmg",
         "zip"
@@ -83,7 +71,7 @@
     "linux": {
       "category": "Education",
       "executableName": "wrong-notebook",
-      "synopsis": "错题本",
+      "synopsis": "小马错题本",
       "target": [
         "AppImage",
         "deb"
@@ -96,7 +84,36 @@
         "libnss3",
         "libgtk-3-0",
         "libxss1",
-        "libasound2 | libasound2t64"
+        "libasound2 | libasound2t64",
+        "libgbm1",
+        "xdg-utils"
+      ]
+    },
+    "fileOptions": {
+      "files": [
+        "main.js",
+        "url-policy.js",
+        "runtime-policy.js",
+        "lan-access.js",
+        "locale-text.js",
+        "package.json",
+        "icon.png"
+      ],
+      "extraResources": [
+        {
+          "from": "server",
+          "to": "server",
+          "filter": [
+            "**/*"
+          ]
+        },
+        {
+          "from": "server/node_modules",
+          "to": "server/node_modules",
+          "filter": [
+            "**/*"
+          ]
+        }
       ]
     }
   }

@@ -4,7 +4,8 @@
  * 测试 Zod 验证 schema，特别是新增的错因分析字段
  */
 import { describe, it, expect } from 'vitest';
-import { ParsedQuestionSchema, safeParseParsedQuestion, parseMasteryEvaluation, extractJsonObject, normalizeSubject, parseTagSuggestion, parseDifficultyStars, parseQuestionType, stripThinkingTags } from '@/lib/ai/schema';
+import { ParsedQuestionSchema, safeParseParsedQuestion, parseMasteryEvaluation, parseExamAnswerGrading, normalizeSubject, parseTagSuggestion, parseDifficultyStars, parseQuestionType } from '@/lib/ai/schema';
+import { extractJsonObject, stripThinkingTags } from '@/lib/ai/json';
 
 describe('ParsedQuestionSchema 验证', () => {
     const validBaseQuestion = {
@@ -149,6 +150,27 @@ describe('ParsedQuestionSchema 验证', () => {
     });
 });
 
+describe('JSON 提取的 LaTeX 与代码块容错', () => {
+    it('修复单反斜杠 LaTeX，保留公式正文', () => {
+        const raw = '{"questionText":"求 \\frac{1}{2}","answerText":"\\sqrt{2}","analysis":"\\theta \\alpha \\begin{aligned}","comment":"\\neq \\cdot \\left \\times"}';
+        expect(extractJsonObject(raw)).toEqual({
+            questionText: '求 \\frac{1}{2}',
+            answerText: '\\sqrt{2}',
+            analysis: '\\theta \\alpha \\begin{aligned}',
+            comment: '\\neq \\cdot \\left \\times',
+        });
+    });
+
+    it('保留合法 JSON 的换行转义', () => {
+        expect(extractJsonObject('{"text":"第一行\\n第二行"}')).toEqual({ text: '第一行\n第二行' });
+    });
+
+    it('字段内嵌代码块时按最外层花括号解析，不被内层围栏截断', () => {
+        const raw = '```json\n{"questionText":"示例：\\n```js\\nconst a = 1\\n```","answerText":"A"}\n```';
+        expect(extractJsonObject(raw)).toEqual({ questionText: '示例：\n```js\nconst a = 1\n```', answerText: 'A' });
+    });
+});
+
 describe('掌握概率解析与学科规范化', () => {
     it('兼容代码块和前后多余文字，并过滤推理模型的思考块', () => {
         expect(extractJsonObject('结果：```json\n{"a": 1}\n```')).toEqual({ a: 1 });
@@ -166,6 +188,29 @@ describe('掌握概率解析与学科规范化', () => {
         expect(normalizeSubject(' 物理 ')).toBe('物理');
         expect(normalizeSubject('天文')).toBeUndefined();
         expect(normalizeSubject(null)).toBeUndefined();
+    });
+});
+
+describe('试卷逐题批改结果解析', () => {
+    it('兼容代码块并保留多小问逐问结果，得分取整', () => {
+        const text = '```json\n{"verdict":"partial","score":"72.6","comment":"过程缺一步","subResults":[{"index":"1","verdict":"correct","score":100,"comment":"第一问正确"},{"index":2,"verdict":"wrong","score":20.4,"comment":"第二问计算错误"}]}\n```';
+        expect(parseExamAnswerGrading(text)).toEqual({
+            verdict: 'partial', score: 73, comment: '过程缺一步',
+            subResults: [
+                { index: 1, verdict: 'correct', score: 100, comment: '第一问正确' },
+                { index: 2, verdict: 'wrong', score: 20, comment: '第二问计算错误' },
+            ],
+        });
+    });
+
+    it('缺少 subResults 时按无小问处理', () => {
+        expect(parseExamAnswerGrading('{"verdict":"wrong","score":0,"comment":"未作答"}').subResults).toEqual([]);
+    });
+
+    it('非法判定、越界得分或缺少评语时报错', () => {
+        expect(() => parseExamAnswerGrading('{"verdict":"unknown","score":50,"comment":"x"}')).toThrow();
+        expect(() => parseExamAnswerGrading('{"verdict":"correct","score":101,"comment":"x"}')).toThrow();
+        expect(() => parseExamAnswerGrading('{"verdict":"correct","score":50}')).toThrow();
     });
 });
 

@@ -7,7 +7,9 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { apiClient } from "@/lib/api-client";
-import { NO_QUESTION_TYPE, QUESTION_TYPES } from "@/lib/question/question-type";
+import { NO_QUESTION_TYPE, QUESTION_TYPES, QUESTION_TYPE_NAMES_EN, QUESTION_TYPE_NAMES_ZH } from "@/lib/question/question-type";
+import { buildQuestionTypeOptions, questionTypeDisplayName } from "@/lib/question/custom-question-type";
+import { useQuestionTypes } from "@/lib/hooks/use-question-types";
 import { usePaperGroups } from "@/lib/hooks/use-paper-groups";
 import { EditButton, SaveCancelButtons, SectionHeader } from "./edit-controls";
 import type { ErrorItemDetail } from "./types";
@@ -17,6 +19,8 @@ interface QuestionMetadataProps {
     item: ErrorItemDetail;
     /** 保存后重新加载错题（错题本名称等需要从服务端取） */
     onChanged: () => Promise<void> | void;
+    /** 共享只读成员：隐藏编辑入口 */
+    readOnly?: boolean;
 }
 
 interface MetadataForm {
@@ -28,10 +32,17 @@ interface MetadataForm {
 }
 
 /** 题目信息：所属错题本、题型、年级学期、卷别 */
-export function QuestionMetadata({ item, onChanged }: QuestionMetadataProps) {
-    const { t } = useLanguage();
+export function QuestionMetadata({ item, onChanged, readOnly = false }: QuestionMetadataProps) {
+    const { t, language } = useLanguage();
     const notSet = t.common?.notSet || "Not set";
     const { groups } = usePaperGroups();
+    const { types: customTypes } = useQuestionTypes();
+    const builtinNames = language === "zh" ? QUESTION_TYPE_NAMES_ZH : QUESTION_TYPE_NAMES_EN;
+    const itemSubject = item.subject?.subjectKey ?? item.subject?.name ?? null;
+    const typeOptions = buildQuestionTypeOptions(customTypes, language, QUESTION_TYPES, builtinNames, {
+        subject: itemSubject,
+        selected: item.questionType ? [item.questionType] : [],
+    });
 
     const groupName = (id: string | null | undefined) => {
         if (!id) return notSet;
@@ -41,7 +52,7 @@ export function QuestionMetadata({ item, onChanged }: QuestionMetadataProps) {
 
     const questionTypeLabel = (key: string | null | undefined) => {
         if (!key) return notSet;
-        return t.questionType.names?.[key] || key;
+        return questionTypeDisplayName(key, customTypes, language, builtinNames);
     };
 
     const field = useEditableField<MetadataForm>({
@@ -74,7 +85,7 @@ export function QuestionMetadata({ item, onChanged }: QuestionMetadataProps) {
         <div className="space-y-2 pt-4 border-t">
             <SectionHeader
                 title={<h4 className="text-sm font-semibold">{t.detail?.questionInfo || "Question Info"}</h4>}
-                actions={!field.editing && <EditButton onClick={field.start} ariaLabel={`${t.common?.edit || "Edit"} ${t.detail?.questionInfo || "Question Info"}`} />}
+                actions={!readOnly && !field.editing && <EditButton onClick={field.start} ariaLabel={`${t.common?.edit || "Edit"} ${t.detail?.questionInfo || "Question Info"}`} />}
             />
             {field.editing ? (
                 <div className="space-y-3">
@@ -85,8 +96,8 @@ export function QuestionMetadata({ item, onChanged }: QuestionMetadataProps) {
                             <SelectTrigger><SelectValue placeholder={t.questionType.notSet || "Not set"} /></SelectTrigger>
                             <SelectContent>
                                 <SelectItem value={NO_QUESTION_TYPE}>{t.questionType.clear || "Clear"}</SelectItem>
-                                {QUESTION_TYPES.map((type) => (
-                                    <SelectItem key={type} value={type}>{t.questionType.names?.[type] || type}</SelectItem>
+                                {typeOptions.map((option) => (
+                                    <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
                                 ))}
                             </SelectContent>
                         </Select>

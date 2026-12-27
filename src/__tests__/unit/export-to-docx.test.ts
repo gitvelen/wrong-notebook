@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * to-docx.ts 的单元测试：
  * 1. 纯函数：中文数字、图片尺寸读取（PNG/JPEG 头）、等比缩放、data URL 解码、分组；
@@ -192,6 +193,18 @@ describe("buildDocxParagraphs", () => {
         const allText = JSON.stringify(paragraphs);
         expect(allText).not.toContain("image");
     });
+
+    it("默认包含题目配图且不包含拍照原图", async () => {
+        const { buildQuestionsDocx } = await import("@/lib/question-format/to-docx");
+        const withFigureOnly: StructuredQuestion[] = [
+            { text: "如图计算。", figureImage: pngDataUrl(), images: [{ dataUrl: pngDataUrl() }] },
+        ];
+        const blob = await buildQuestionsDocx(withFigureOnly, { includeImages: false });
+        const entries = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+        // 解压结果里有 "word/media/" 目录条目，只统计真正的图片文件
+        const mediaFiles = Object.keys(entries).filter((n) => n.startsWith("word/media/") && !n.endsWith("/"));
+        expect(mediaFiles).toHaveLength(1);
+    }, 20000);
 });
 
 describe("导出→导入往返", () => {

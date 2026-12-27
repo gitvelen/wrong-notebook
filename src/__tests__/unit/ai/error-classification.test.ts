@@ -13,6 +13,8 @@ describe('parseErrorCode', () => {
             'AI_AUTH_ERROR',
             'AI_SERVICE_UNAVAILABLE',
             'AI_UNKNOWN_ERROR',
+            'AI_OUTPUT_TRUNCATED',
+            'AI_IMAGE_NOT_SUPPORTED',
         ])('已含 %s 时原样返回', (code) => {
             expect(parseErrorCode(new Error(`something ${code} happened`))).toBe(code);
         });
@@ -175,6 +177,22 @@ describe('parseErrorCode', () => {
         });
     });
 
+    describe('AI_IMAGE_NOT_SUPPORTED', () => {
+        it.each([
+            'image input is not supported by this model',
+            'vision capability unsupported',
+            'model does not accept images',
+            'HTTP 400 invalid content type: image',
+            '当前模型不支持图片输入',
+        ])('模型不支持图片时归类为图片错误：%s', (message) => {
+            expect(parseErrorCode(new Error(message))).toBe('AI_IMAGE_NOT_SUPPORTED');
+        });
+
+        it('没有图片关键词时不误判', () => {
+            expect(parseErrorCode(new Error('text model is not supported'))).toBe('AI_UNKNOWN_ERROR');
+        });
+    });
+
     describe('非 Error 对象', () => {
         it('接受字符串', () => {
             expect(parseErrorCode('fetch failed')).toBe('AI_CONNECTION_FAILED');
@@ -194,5 +212,26 @@ describe('isAIErrorCode', () => {
     });
     it('拒绝普通消息', () => {
         expect(isAIErrorCode('just a normal error')).toBe(false);
+    });
+
+    describe('结构化状态码优先与词边界防误判', () => {
+        it('优先读取结构化 status 字段，不受消息文本干扰', () => {
+            const err = Object.assign(new Error('unexpected failure req_401234'), { status: 503 });
+            expect(parseErrorCode(err)).toBe('AI_SERVICE_UNAVAILABLE');
+        });
+
+        it('优先读取 statusCode 与网络错误 code', () => {
+            const err429 = Object.assign(new Error('slow down'), { statusCode: 429 });
+            expect(parseErrorCode(err429)).toBe('AI_QUOTA_EXCEEDED');
+
+            const netErr = Object.assign(new Error('request failed'), { code: 'ECONNRESET' });
+            expect(parseErrorCode(netErr)).toBe('AI_CONNECTION_FAILED');
+        });
+
+        it('包含 req_500123 / trace_401999 / id_4040 等非状态码数字片段时不再误判', () => {
+            expect(parseErrorCode(new Error('upstream rejected payload (req_500123)'))).toBe('AI_UNKNOWN_ERROR');
+            expect(parseErrorCode(new Error('invalid input (trace_401999)'))).toBe('AI_UNKNOWN_ERROR');
+            expect(parseErrorCode(new Error('bad request (id_4040)'))).toBe('AI_UNKNOWN_ERROR');
+        });
     });
 });

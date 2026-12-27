@@ -23,7 +23,7 @@ import {
  */
 
 /** 当前备份文件版本号 */
-export const BACKUP_VERSION = 20;
+export const BACKUP_VERSION = 33;
 
 /** 备份文件中的用户对象 */
 export interface BackupUser {
@@ -44,6 +44,8 @@ export interface BackupUser {
     themePreference?: string;
     /** version 20 起导出；旧版缺失时按试卷处理 */
     mobileNavFourth?: string;
+    /** version 33 起随管理员自己的偏好导出 */
+    adminOwnNotebookEnabled?: boolean;
 }
 
 /** 备份文件中的学科 */
@@ -57,6 +59,21 @@ export interface BackupSubject {
     /** 旧版导出文件没有，缺省 default */
     tagSet?: string;
     userId: string;
+    createdAt: string | Date;
+    updatedAt: string | Date;
+}
+
+/** 错题本共享关系（version 27 起导出；按成员邮箱重建，避免跨实例用户 ID 不一致） */
+export interface BackupNotebookShare {
+    id: string;
+    subjectId: string;
+    memberEmail: string;
+    memberName?: string | null;
+    invitedByEmail?: string | null;
+    /** read 只读 | edit 可编辑 */
+    role: string;
+    /** invited 待接受 | active 已生效 */
+    status: string;
     createdAt: string | Date;
     updatedAt: string | Date;
 }
@@ -110,8 +127,14 @@ export interface BackupErrorItem {
     originalImageUrl: string;
     ocrText: string | null;
     questionText: string | null;
+    /** 规范化题干哈希；version 31 起导出，旧版备份缺省时导入按题干文本重算 */
+    normalizedHash?: string | null;
+    /** 规范化题干长度；version 31 起导出，旧版备份缺省时导入按题干文本重算 */
+    normalizedLength?: number | null;
     answerText: string | null;
     analysis: string | null;
+    /** AI 生成的解析配图（SVG）；第 22 版起导出，旧版备份缺省为无 */
+    analysisFigureSvg?: string | null;
     wrongAnswerText: string | null;
     mistakeAnalysis: string | null;
     mistakeStatus: string | null;
@@ -130,6 +153,8 @@ export interface BackupErrorItem {
     figureSvg?: string | null;
     /** 识别时裁剪的原配图（PNG data URI）；第 17 版起导出 */
     figureImage?: string | null;
+    /** 用户手动上传的清晰配图；第 21 版起导出，旧版备份缺省为无 */
+    figureUploadImage?: string | null;
     /** 配图显示来源；旧版备份缺省为 svg */
     figureSource?: string;
     /** 旧版备份缺省为 100% */
@@ -140,6 +165,8 @@ export interface BackupErrorItem {
     answerSpacePx?: number | null;
     /** version 9 起导出，旧版备份缺省为 null */
     questionType?: string | null;
+    /** 多小问结构化内容（JSON）；version 26 起导出，第 29 版起可含逐问知识点，旧版备份缺省为 null */
+    subQuestions?: string | null;
     /** 以下字段 version 2 起导出 */
     geogebraCommands?: string | null;
     svgAnimation?: string | null;
@@ -184,6 +211,10 @@ export interface BackupPracticeRecord {
     examQuestionId?: string | null;
     /** 独立生成题 ID；第 16 版起导出 */
     practiceQuestionId?: string | null;
+    /** 逐小问结果 JSON；第 28 版起导出，旧版缺省为整题记录 */
+    subResults?: string | null;
+    /** 本次作答的整题得分（各小问得分之和）；第 28 版起导出，旧版缺省为 null */
+    score?: number | null;
     createdAt: string | Date;
 }
 
@@ -208,7 +239,13 @@ export interface BackupExamQuestion {
     id: string;
     order: number;
     errorItemId: string | null;
+    /** version 23 起导出；真题库来源题目 ID 快照，旧版备份缺省为 null */
+    bankQuestionId?: string | null;
     sourceShortId: string;
+    /** version 32 起导出；单题出题方式（original / generate），旧版备份缺省为 null */
+    mode?: string | null;
+    /** version 32 起导出；单题变式难度，旧版备份缺省为 null */
+    difficulty?: string | null;
     status: string;
     questionText: string | null;
     answerText: string | null;
@@ -216,6 +253,8 @@ export interface BackupExamQuestion {
     figureSvg: string | null;
     /** 来源错题裁剪的原配图快照（PNG data URI）；version 19 起导出 */
     figureImage?: string | null;
+    /** 来源错题手动上传的清晰配图快照；version 21 起导出 */
+    figureUploadImage?: string | null;
     /** 配图显示来源；旧版备份缺省为 svg */
     figureSource?: string;
     /** 旧版备份缺省为 100% */
@@ -228,7 +267,35 @@ export interface BackupExamQuestion {
     score?: number | null;
     /** version 11 起导出，旧版备份缺省为 null（分组时回退读取关联错题当前题型） */
     questionType?: string | null;
+    /** version 25 起导出，旧版备份缺省为 null（打印定位标记未开启） */
+    printRegions?: string | null;
+    /** version 30 起导出，旧版备份缺省为 null（二维码位置未测量） */
+    qrMarkers?: string | null;
     error: string | null;
+}
+
+/** 试卷作答照片页（version 30 起导出） */
+export interface BackupExamAnswerSheet {
+    id: string;
+    page: number;
+    image: string;
+    width: number;
+    height: number;
+    /** 检测到的定位二维码锚点 JSON */
+    anchors?: string | null;
+    createdAt: string | Date;
+    updatedAt: string | Date;
+    crops: BackupExamAnswerCrop[];
+}
+
+/** 按题目切出的作答区域（version 30 起导出） */
+export interface BackupExamAnswerCrop {
+    id: string;
+    questionId: string;
+    image: string;
+    source: string;
+    createdAt: string | Date;
+    updatedAt: string | Date;
 }
 
 /** 备份文件中的试卷（version 2 起导出） */
@@ -250,6 +317,24 @@ export interface BackupExamPaper {
     createdAt: string | Date;
     updatedAt: string | Date;
     questions: BackupExamQuestion[];
+    /** version 30 起导出；旧版备份缺省为空 */
+    answerSheets?: BackupExamAnswerSheet[];
+}
+
+/** 自定义题型（version 24 起导出） */
+export interface BackupCustomQuestionType {
+    id: string;
+    userId: string;
+    /** 稳定 key，如 custom_1；错题的 questionType 存此值 */
+    key: string;
+    nameZh: string;
+    nameEn: string | null;
+    subjectKey?: string | null;
+    instructions: string | null;
+    order: number;
+    isActive: boolean;
+    createdAt: string | Date;
+    updatedAt: string | Date;
 }
 
 /** 卷别分组（version 3 起导出） */
@@ -315,6 +400,8 @@ export interface BackupFile {
     scope: string;
     user: BackupUser;
     subjects: BackupSubject[];
+    /** 错题本共享关系（version 27 起导出） */
+    notebookShares?: BackupNotebookShare[];
     systemTags: BackupSystemTag[];
     customTags: BackupCustomTag[];
     errorItems: BackupErrorItem[];
@@ -324,6 +411,8 @@ export interface BackupFile {
     practiceQuestions: BackupPracticeQuestion[];
     examPapers: BackupExamPaper[];
     paperGroups: BackupPaperGroup[];
+    /** 用户自定义题型（version 24 起导出） */
+    customQuestionTypes: BackupCustomQuestionType[];
     /** 全站共享的真题库（version 14 起导出） */
     questionBanks: BackupQuestionBank[];
     /** 动画讲解的云端语音 */
@@ -341,6 +430,12 @@ type ImportedDate = string;
 
 /** 导入侧的学科：日期字段为字符串 */
 export type ImportedBackupSubject = Omit<BackupSubject, "createdAt" | "updatedAt"> & {
+    createdAt: ImportedDate;
+    updatedAt: ImportedDate;
+};
+
+/** 导入侧的错题本共享关系 */
+export type ImportedBackupNotebookShare = Omit<BackupNotebookShare, "createdAt" | "updatedAt"> & {
     createdAt: ImportedDate;
     updatedAt: ImportedDate;
 };
@@ -382,9 +477,29 @@ export type ImportedBackupPracticeQuestion = Omit<BackupPracticeQuestion, "gener
     createdAt: ImportedDate;
 };
 
+/** 导入侧的作答区域 */
+export type ImportedBackupExamAnswerCrop = Omit<BackupExamAnswerCrop, "createdAt" | "updatedAt"> & {
+    createdAt: ImportedDate;
+    updatedAt: ImportedDate;
+};
+
+/** 导入侧的作答照片页 */
+export type ImportedBackupExamAnswerSheet = Omit<BackupExamAnswerSheet, "createdAt" | "updatedAt" | "crops"> & {
+    createdAt: ImportedDate;
+    updatedAt: ImportedDate;
+    crops: ImportedBackupExamAnswerCrop[];
+};
+
 /** 导入侧的试卷 */
-export type ImportedBackupExamPaper = Omit<BackupExamPaper, "resultsRecordedAt" | "createdAt" | "updatedAt"> & {
+export type ImportedBackupExamPaper = Omit<BackupExamPaper, "resultsRecordedAt" | "createdAt" | "updatedAt" | "answerSheets"> & {
     resultsRecordedAt: ImportedDate | null;
+    createdAt: ImportedDate;
+    updatedAt: ImportedDate;
+    answerSheets?: ImportedBackupExamAnswerSheet[];
+};
+
+/** 导入侧的自定义题型 */
+export type ImportedBackupCustomQuestionType = Omit<BackupCustomQuestionType, "createdAt" | "updatedAt"> & {
     createdAt: ImportedDate;
     updatedAt: ImportedDate;
 };
@@ -418,6 +533,8 @@ export interface ImportableBackupFile {
     scope?: string;
     user: BackupUser;
     subjects?: ImportedBackupSubject[];
+    /** 旧版导出文件没有 */
+    notebookShares?: ImportedBackupNotebookShare[];
     systemTags?: ImportedBackupSystemTag[];
     customTags?: ImportedBackupCustomTag[];
     errorItems: ImportedBackupErrorItem[];
@@ -426,6 +543,7 @@ export interface ImportableBackupFile {
     practiceQuestions?: ImportedBackupPracticeQuestion[];
     examPapers?: ImportedBackupExamPaper[];
     paperGroups?: ImportedBackupPaperGroup[];
+    customQuestionTypes?: ImportedBackupCustomQuestionType[];
     questionBanks?: ImportedBackupQuestionBank[];
     ttsSpeeches?: unknown;
     importTasks?: unknown;
@@ -440,8 +558,19 @@ const backupTagSchema = backupIdObjectSchema.extend({
     name: z.string().max(500).optional(),
     subject: z.string().max(100).optional(),
 });
+const backupNotebookShareSchema = backupIdObjectSchema.extend({
+    subjectId: z.string().min(1).max(200),
+    memberEmail: z.string().min(1).max(320),
+    invitedByEmail: z.string().max(320).optional(),
+    role: z.string().max(20).optional(),
+    status: z.string().max(20).optional(),
+});
+const backupExamAnswerSheetSchema = backupIdObjectSchema.extend({
+    crops: z.array(backupIdObjectSchema).max(MAX_BACKUP_EXAM_QUESTIONS).optional(),
+});
 const backupExamPaperSchema = backupIdObjectSchema.extend({
     questions: z.array(z.unknown()).max(MAX_BACKUP_EXAM_QUESTIONS).optional(),
+    answerSheets: z.array(backupExamAnswerSheetSchema).max(MAX_BACKUP_EXAM_PAPERS).optional(),
 });
 const backupQuestionBankSchema = backupIdObjectSchema.extend({
     questions: z.array(z.unknown()).max(MAX_BACKUP_BANK_QUESTIONS).optional(),
@@ -456,6 +585,7 @@ const backupFileSchema = z.object({
     user: z.record(z.string(), z.unknown()),
     errorItems: z.array(backupIdObjectSchema).max(MAX_BACKUP_ERROR_ITEMS),
     subjects: z.array(backupIdObjectSchema).max(MAX_BACKUP_TAGS).optional(),
+    notebookShares: z.array(backupNotebookShareSchema).max(MAX_BACKUP_TAGS).optional(),
     systemTags: z.array(backupTagSchema).max(MAX_BACKUP_TAGS).optional(),
     customTags: z.array(backupTagSchema).max(MAX_BACKUP_TAGS).optional(),
     reviewSchedules: z.array(z.record(z.string(), z.unknown())).max(MAX_BACKUP_REVIEW_SCHEDULES).optional(),
@@ -463,6 +593,7 @@ const backupFileSchema = z.object({
     practiceQuestions: z.array(z.record(z.string(), z.unknown())).max(MAX_BACKUP_PRACTICE_QUESTIONS).optional(),
     examPapers: z.array(backupExamPaperSchema).max(MAX_BACKUP_EXAM_PAPERS).optional(),
     paperGroups: z.array(z.record(z.string(), z.unknown())).max(MAX_BACKUP_PAPER_GROUPS).optional(),
+    customQuestionTypes: z.array(z.record(z.string(), z.unknown())).max(MAX_BACKUP_TAGS).optional(),
     questionBanks: z.array(backupQuestionBankSchema).max(MAX_BACKUP_QUESTION_BANKS).optional(),
     importTasks: z.array(z.unknown()).max(MAX_BACKUP_ERROR_ITEMS).optional(),
     importBatches: z.array(z.unknown()).max(MAX_BACKUP_EXAM_PAPERS).optional(),

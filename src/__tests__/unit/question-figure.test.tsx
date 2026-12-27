@@ -21,6 +21,25 @@ describe('题目配图', () => {
         expect(render(null)).toBe('');
     });
 
+    it('上传配图按 upload 来源显示，缺失时回退到仍可显示的来源', () => {
+        const upload = 'data:image/webp;base64,UklGRg==';
+        const markup = (source: string) => renderToStaticMarkup(
+            <LanguageProvider><QuestionFigure svg={null} image={null} uploadImage={upload} source={source} /></LanguageProvider>,
+        );
+        expect(markup('upload')).toContain(`src="${upload}"`);
+        expect(markup('invalid')).toContain(`src="${upload}"`);
+
+        const withSvg = renderToStaticMarkup(
+            <LanguageProvider><QuestionFigure svg={'<svg viewBox="0 0 200 100"/>'} uploadImage={upload} source={'upload'} /></LanguageProvider>,
+        );
+        expect(withSvg).toContain(`src="${upload}"`);
+
+        const missingUpload = renderToStaticMarkup(
+            <LanguageProvider><QuestionFigure svg={'<svg viewBox="0 0 200 100"/>'} uploadImage={null} source={'upload'} /></LanguageProvider>,
+        );
+        expect(missingUpload).toContain('data:image/svg+xml;charset=utf-8,');
+    });
+
     it('旧题默认使用 100%，缩放同时影响图片大小和布局占位', () => {
         const svg = '<svg viewBox="0 0 200 100"/>';
         const markup = (scale?: number, align?: string) => renderToStaticMarkup(<LanguageProvider><QuestionFigure svg={svg} scale={scale} align={align} /></LanguageProvider>);
@@ -37,7 +56,7 @@ describe('题目配图', () => {
     });
 
     it('文字打印读取每道题的配图比例与显示位置，原图打印仍使用打印页的图片比例', () => {
-        const item = { id: 'q1', createdAt: '2026-11-01T00:00:00Z', questionText: '如图求面积', figureSvg: '<svg viewBox="0 0 200 100"/>', figureScale: 60, figureAlign: 'right', originalImageUrl: '/photo.png' };
+        const item = { id: 'q1', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z', questionText: '如图求面积', figureSvg: '<svg viewBox="0 0 200 100"/>', figureScale: 60, figureAlign: 'right', originalImageUrl: '/photo.png' };
         const markup = (showQuestionText: boolean) => renderToStaticMarkup(
             <LanguageProvider>
                 <PrintableQuestion item={item} index={0} reserveAnswerSpace={false} options={{ showQuestionText, showOriginalImage: true, showAnswers: false, showAnalysis: false, showTags: false, imageScale: 70 }} />
@@ -61,8 +80,7 @@ describe('题目配图', () => {
                 />
             </LanguageProvider>,
         );
-        expect(textWithoutFigure).toContain('src="/photo.png"');
-        expect(textWithoutFigure).toContain('max-width:70%');
+        expect(textWithoutFigure).not.toContain('/photo.png');
 
         // 关闭「原题图片」后，题干无配图时不再补拍原图，仅图片模式也不渲染原图
         const textWithoutOriginal = renderToStaticMarkup(
@@ -133,6 +151,38 @@ describe('题目配图', () => {
         expect(singleMarkup).toContain('居中');
         expect(singleMarkup).toContain('居右');
         expect(singleMarkup).toContain('figure-scale-editor-controls');
+
+        const uploadMarkup = renderToStaticMarkup(
+            <LanguageProvider>
+                <FigureScaleEditor
+                    svg={svg}
+                    image={'data:image/png;base64,QUJD'}
+                    uploadImage={'data:image/webp;base64,UklGRg=='}
+                    source="upload"
+                    onSave={vi.fn()}
+                    onSaveSource={vi.fn()}
+                />
+            </LanguageProvider>,
+        );
+        expect(uploadMarkup).toContain('src="data:image/webp;base64,UklGRg=="');
+        expect(uploadMarkup).toContain('AI 重绘');
+        expect(uploadMarkup).toContain('原图');
+        expect(uploadMarkup).toContain('上传配图');
+        expect(uploadMarkup).not.toContain('移除配图');
+
+        const removableMarkup = renderToStaticMarkup(
+            <LanguageProvider>
+                <FigureScaleEditor svg={svg} onSave={vi.fn()} onRemove={vi.fn()} />
+            </LanguageProvider>,
+        );
+        expect(removableMarkup).toContain('移除配图');
+
+        const readOnlyMarkup = renderToStaticMarkup(
+            <LanguageProvider>
+                <FigureScaleEditor svg={svg} onSave={vi.fn()} onRemove={vi.fn()} readOnly />
+            </LanguageProvider>,
+        );
+        expect(readOnlyMarkup).not.toContain('移除配图');
 
         const emptyBar = renderToStaticMarkup(
             <LanguageProvider>

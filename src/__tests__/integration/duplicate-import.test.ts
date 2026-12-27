@@ -66,6 +66,7 @@ import { GET as GET_PROFILE, PATCH as UPDATE_PROFILE } from '@/app/api/user/rout
 import { POST as COMPARE_QUESTIONS } from '@/app/api/error-items/similarity/route';
 import { GET as GET_HISTORY } from '@/app/api/error-items/[id]/practice-records/route';
 import { findDuplicateQuestion, recordDuplicateQuestion, runQuestionImportTransaction } from '@/lib/question/question-deduplication';
+import { questionTextFingerprint } from '@/lib/question/question-fingerprint';
 import * as appConfig from '@/lib/config';
 
 let database: PrismaClient;
@@ -204,9 +205,19 @@ describe('题目导入自动判重（真实 SQLite）', () => {
 
         expect(response.status).toBe(200);
         expect(data).toMatchObject({ id: original.id, shortId: 'AbC234', subjectId: 'math', duplicate: true, mistakeRecorded: true, similarity: 1 });
-        expect(data.message).toContain('已在已有题目的举一反三记录中记录');
+        expect(data.message).toContain('已在已有题目的作答记录中记录');
         expect(await database.errorItem.count()).toBe(1);
-        expect(await database.errorItem.findUnique({ where: { id: original.id } })).toEqual(original);
+        // 判重时就地回填规范化指纹，原题其余字段保持不变
+        const expectedFingerprint = questionTextFingerprint(original.questionText, original.ocrText)!;
+        expect(await database.errorItem.findUnique({ where: { id: original.id } }))
+            .toEqual({
+                ...original,
+                ...expectedFingerprint,
+                nextReviewAt: expect.any(Date),
+                reviewStage: 0,
+                reviewTimeZone: expect.any(String),
+                updatedAt: expect.any(Date),
+            });
         expect(await database.practiceRecord.findUnique({ where: { id: data.practiceRecordId } })).toMatchObject({
             userId: 'user-1', errorItemId: original.id, subject: '数学', result: 'wrong', isCorrect: false,
             source: 'duplicate_import', wrongAnswerText: 'x = 7', mistakeAnalysis: '移项时忘记变号', originalImageUrl: 'data:image/png;base64,bmV3',
@@ -255,10 +266,10 @@ describe('题目导入自动判重（真实 SQLite）', () => {
 
     it('新错误快照可从举一反三历史读取', async () => {
         await existing();
-        await save({ wrongAnswerText: '新作答', mistakeAnalysis: '新错因', originalImageUrl: 'new-image' });
+        await save({ wrongAnswerText: '新作答', mistakeAnalysis: '新错因', originalImageUrl: '/uploads/new-image.png' });
         const response = await GET_HISTORY(new Request('http://localhost'), { params: Promise.resolve({ id: 'existing' }) });
         expect(response.status).toBe(200);
-        expect((await response.json()).records[0]).toMatchObject({ result: 'wrong', source: 'duplicate_import', wrongAnswerText: '新作答', mistakeAnalysis: '新错因', originalImageUrl: 'new-image' });
+        expect((await response.json()).records[0]).toMatchObject({ result: 'wrong', source: 'duplicate_import', wrongAnswerText: '新作答', mistakeAnalysis: '新错因', originalImageUrl: '/uploads/new-image.png' });
     });
 
     it('恰好 90% 时仍创建新题', async () => {
@@ -292,7 +303,7 @@ describe('题目导入自动判重（真实 SQLite）', () => {
 
     it('没有题干时不把只有图片的不同题目判为相同', async () => {
         await existing({ questionText: null });
-        expect((await save({ questionText: '', originalImageUrl: 'image' })).status).toBe(201);
+        expect((await save({ questionText: '', originalImageUrl: '/uploads/image.png' })).status).toBe(201);
         expect(await database.practiceRecord.count()).toBe(0);
     });
 

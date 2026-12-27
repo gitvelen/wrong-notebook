@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">错题本</string>
+    <string name="app_name">小马错题本</string>
     <string name="setup_title">连接服务器</string>
-    <string name="setup_description">输入错题本服务器地址（Docker、npm、桌面版或飞牛OS 部署均可），手机或平板需要能访问到该地址。</string>
+    <string name="setup_description">输入错题本服务器地址（Docker、npm、桌面版、飞牛OS、群晖或威联通 NAS 部署均可），手机或平板需要能访问到该地址。</string>
     <string name="setup_hint">例如 http://192.168.1.10:3000</string>
     <string name="setup_connect">连接</string>
     <string name="setup_checking">正在检查服务器…</string>
@@ -15,16 +15,20 @@
     <string name="error_title">无法连接到服务器</string>
     <string name="error_retry">重试</string>
     <string name="error_change_server">更换服务器</string>
+    <string name="error_copy_log">复制日志</string>
+    <string name="error_log_copied">已复制日志</string>
     <string name="ssl_title">证书不受信任</string>
     <string name="ssl_message">%1$s 的证书不受信任（可能是自签名证书）。只有确认是自己的服务器时才继续。</string>
     <string name="ssl_continue">继续</string>
     <string name="file_saved_to">已保存到 %1$s</string>
     <string name="file_save_canceled">已取消保存</string>
     <string name="file_save_failed">保存文件失败</string>
+    <string name="download_failed">下载失败，请检查网络后重试</string>
     <string name="camera_unavailable">无法打开相机，请从相册或文件中选择照片。</string>
     <string name="no_app_for_action">没有可以处理此操作的应用</string>
-    <string name="app_name_client">错题本客户端</string>
-    <string name="error_local_title">错题本启动失败</string>
+    <string name="share_title">分享</string>
+    <string name="app_name_client">小马错题本客户端</string>
+    <string name="error_local_title">小马错题本启动失败</string>
     <string name="starting_unpack">首次启动或升级后正在准备，请稍候…</string>
-    <string name="starting_server">正在启动错题本…</string>
+    <string name="starting_server">正在启动小马错题本…</string>
 </resources>

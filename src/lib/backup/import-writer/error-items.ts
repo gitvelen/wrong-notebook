@@ -5,6 +5,7 @@ import { generateUniqueShortId, isShortId } from "@/lib/short-id/short-id";
 import { resolveImportedSeqNo } from "@/lib/seq-no/seq-no";
 import { findDuplicateInCandidates, loadDuplicateCandidates, recordDuplicateQuestion } from "@/lib/question/question-deduplication";
 import type { DuplicateCandidateSet } from "@/lib/question/question-deduplication";
+import { questionTextFingerprint } from "@/lib/question/question-fingerprint";
 import { getDefaultPaperLevelGroupId, ensureDefaultPaperGroups } from "@/lib/paper-level";
 import type { NormalizedErrorItem } from "@/lib/backup/import-parser";
 import type { ImportContext } from "./types";
@@ -117,12 +118,15 @@ async function connectErrorItemTags(ctx: ImportContext, createdId: string, item:
     }
 }
 
-/** 4. 导入 error items */
-export async function importErrorItems(ctx: ImportContext): Promise<void> {
-    const { tx, user, importAll, normalized, stats, masteryIds, evaluatedIds, errorItemIdMap, errorItemOwnerMap, subjectIdMap } = ctx;
-    const candidatesByUser = new Map<string, DuplicateCandidateSet>();
+/** 4. 导入 error items（支持分批传入子切片与复用判重候选缓存） */
+export async function importErrorItems(
+    ctx: ImportContext,
+    items: ImportContext["normalized"]["errorItems"] = ctx.normalized.errorItems,
+    candidatesByUser: Map<string, DuplicateCandidateSet> = new Map<string, DuplicateCandidateSet>(),
+): Promise<void> {
+    const { tx, user, importAll, stats, masteryIds, evaluatedIds, errorItemIdMap, errorItemOwnerMap, subjectIdMap } = ctx;
     await ensureLegacyPaperGroups(ctx);
-    for (const item of normalized.errorItems) {
+    for (const item of items) {
         const { raw } = item;
         const targetUserId = importAll ? raw.userId : user.id;
         errorItemOwnerMap.set(raw.id, targetUserId);
@@ -148,6 +152,8 @@ export async function importErrorItems(ctx: ImportContext): Promise<void> {
         const keepShortId = isShortId(raw.shortId)
             && !(await tx.errorItem.findUnique({ where: { shortId: raw.shortId }, select: { id: true } }));
         const resolvedPaperLevel = await resolvePaperLevel(ctx, targetUserId, raw.paperLevel, item.difficultyStars);
+        // 导入时按入库文本重新计算指纹，旧版备份没有该字段也能参与索引判重
+        const fingerprint = questionTextFingerprint(raw.questionText, raw.ocrText);
 
         const created = await tx.errorItem.create({
             data: {
@@ -159,8 +165,11 @@ export async function importErrorItems(ctx: ImportContext): Promise<void> {
                 originalImageUrl: raw.originalImageUrl || '',
                 ocrText: raw.ocrText,
                 questionText: raw.questionText,
+                normalizedHash: fingerprint?.normalizedHash ?? null,
+                normalizedLength: fingerprint?.normalizedLength ?? null,
                 answerText: raw.answerText,
                 analysis: raw.analysis,
+                analysisFigureSvg: item.analysisFigureSvg,
                 wrongAnswerText: raw.wrongAnswerText,
                 mistakeAnalysis: raw.mistakeAnalysis,
                 mistakeStatus: raw.mistakeStatus,
@@ -176,6 +185,7 @@ export async function importErrorItems(ctx: ImportContext): Promise<void> {
                 hasFigure: item.hasFigure,
                 figureSvg: item.figureSvg,
                 figureImage: item.figureImage,
+                figureUploadImage: item.figureUploadImage,
                 figureSource: item.figureSource,
                 figureScale: item.figureScale,
                 figureAlign: item.figureAlign,
@@ -185,11 +195,12 @@ export async function importErrorItems(ctx: ImportContext): Promise<void> {
                 svgAnimationEn: item.svgAnimationEn,
                 lastPractice: item.lastPractice,
                 questionType: item.questionType,
+                subQuestions: item.subQuestions,
                 // 掌握概率与评估时间成对保留，缺任一项则导入后重新评估
                 ...(item.masteryProbability !== null && item.masteryEvaluatedAt ? {
                     masteryProbability: item.masteryProbability,
                     masteryReason: raw.masteryReason ?? null,
-                    masterySource: raw.masterySource === 'ai' || raw.masterySource === 'rule' ? raw.masterySource : null,
+                    masterySource: raw.masterySource === 'ai' || raw.masterySource === 'rule' || raw.masterySource === 'manual' ? raw.masterySource : null,
                     masteryEvaluatedAt: item.masteryEvaluatedAt,
                 } : {}),
                 createdAt: item.createdAt,
@@ -197,7 +208,13 @@ export async function importErrorItems(ctx: ImportContext): Promise<void> {
             },
         });
         errorItemIdMap.set(raw.id, created.id);
-        candidateSet.candidates.push({ id: created.id, questionText: created.questionText, ocrText: created.ocrText });
+        candidateSet.candidates.push({
+            id: created.id,
+            questionText: created.questionText,
+            ocrText: created.ocrText,
+            normalizedHash: created.normalizedHash,
+            normalizedLength: created.normalizedLength,
+        });
         if (created.masteryEvaluatedAt) evaluatedIds.add(created.id);
         stats.errorItemsCreated++;
 

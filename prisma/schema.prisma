@@ -34,6 +34,7 @@ model User {
   enableSvgAnimation Boolean @default(true) // 是否显示 SVG 动画讲解
   themePreference String @default("system") // 界面主题：system 跟随系统、light 浅色、dark 深色
   mobileNavFourth String @default("exams") // 手机底部第 4 个入口：exams 试卷 | review 复习
+  adminOwnNotebookEnabled Boolean @default(false) // 是否显示管理员本人视角的错题录入与管理导航
   aiDataConsentAt DateTime? // 同意将题目等数据发送给第三方 AI 服务商的时间；为空表示尚未同意，AI 功能不可用
   errorItemSeq Int @default(999) // 已分配的最大错题流水号，新错题取 +1（第一题为 1000）；删除错题不回收
 
@@ -49,12 +50,16 @@ model User {
   paperGroups PaperGroup[]
   importTasks ImportTask[]
   importBatches ImportBatch[]
+  customQuestionTypes CustomQuestionType[]
+  examAnswerSheets ExamAnswerSheet[]
+  notebookShares NotebookShare[] @relation("NotebookShareMember")
+  invitedNotebookShares NotebookShare[] @relation("NotebookShareInviter")
 }
 
 /// 全站共享的真题库：共享题库包或本地题库文件的结构化副本，独立于错题本，所有账号共用
 model QuestionBank {
   id            String   @id @default(cuid())
-  name          String   // 显示名，全站唯一（由应用层校验）
+  name          String   @unique // 显示名，全站唯一
   description   String?
   stage         String   // primary / junior_high / senior_high / university
   subjectKey    String?  // math / english / ...
@@ -95,6 +100,8 @@ model BankQuestion {
 
   @@index([bankId, stage, subjectKey])
   @@index([bankId, grade])
+  // 题库按导入顺序/时间分页读取
+  @@index([bankId, createdAt])
 }
 
 // 统一知识点标签表 (支持无限层级)
@@ -132,6 +139,11 @@ model KnowledgeTag {
   @@index([parentId])
   @@index([subject])
   @@index([tagSet])
+  // 按标签名精确/包含筛选错题时不必回表扫全表
+  @@index([name])
+  // 系统标签按学科/体系筛选；用户自定义标签按账号清理与读取
+  @@index([subject, tagSet, isSystem])
+  @@index([userId])
 }
 
 model Subject {
@@ -144,6 +156,7 @@ model Subject {
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   errorItems ErrorItem[]
+  shares NotebookShare[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -151,6 +164,48 @@ model Subject {
   @@unique([name, userId])
   
   @@index([userId])
+}
+
+/// 错题本共享关系：所有者邀请其他账号按角色读写同一错题本。
+/// 错题、标签仍归所有者；成员创建错题时 ErrorItem.userId 记操作者，列表按可访问错题本聚合。
+model NotebookShare {
+  id         String  @id @default(cuid())
+  subjectId  String
+  subject    Subject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  memberId   String
+  member     User    @relation("NotebookShareMember", fields: [memberId], references: [id], onDelete: Cascade)
+  invitedById String
+  invitedBy  User    @relation("NotebookShareInviter", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  role       String  @default("read") // read 只读 | edit 可编辑
+  status     String  @default("invited") // invited 待接受 | active 已生效
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([subjectId, memberId])
+  @@index([memberId, status])
+}
+
+/// 用户自定义题型：在内置题型之外补充「英语 7 选 5」「语文看图说话」等，
+/// 识别/重解/重标注提示词会带上名称与讲解说明，前端下拉与筛选按用户读取
+model CustomQuestionType {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  key          String   // 稳定 key，如 custom_1；AI 输出与错题字段存此值
+  nameZh       String   // 中文显示名，同一用户内唯一
+  nameEn       String?  // 英文显示名，为空时界面英文沿用中文名
+  subjectKey   String?  // 适用学科（如 english / math）；为 null 表示通用题型，所有科目均显示
+  instructions String?  // 自定义提示词：该题型的识别与讲解规范
+  order        Int      @default(0)
+  isActive     Boolean  @default(true) // 停用后不在下拉出现，历史题目仍显示名称
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([userId, key])
+  @@unique([userId, nameZh])
+  @@index([userId, order])
 }
 
 model PaperGroup {
@@ -183,14 +238,20 @@ model ErrorItem {
   
   // AI Analysis
   questionText     String? // Parsed question
+  // 规范化题干指纹（见 src/lib/question/question-fingerprint.ts）：判重按精确哈希命中，未命中时按长度粗筛
+  normalizedHash   String?
+  normalizedLength Int?
   answerText       String? // AI provided answer
   analysis         String? // AI analysis/explanation
+  analysisFigureSvg String? // AI 为解析生成的配图（SVG，已净化）：辅助线、几何构造、函数图像等
   wrongAnswerText  String? // Student's wrong answer/work if visible
   mistakeAnalysis  String? // Analysis of why the wrong answer happened
   mistakeStatus    String? // not_attempted, wrong_attempt, unknown
   knowledgePoints  String? // [DEPRECATED] JSON string - kept for migration only
   // 题型，取值来自 src/lib/question/question-type.ts 的 QUESTION_TYPES
   questionType     String?
+  // 多小问题目按编号拆出的独立小问（JSON：index/stem/answer）；整题题干、原图与来源仍保留在本题
+  subQuestions     String?
   geogebraCommands String? // GeoGebra commands for interactive demo (JSON or newline-separated)
   svgAnimation     String? // AI 生成的 SVG 动画讲解（已净化），中文版
   svgAnimationEn   String? // 英文版 SVG 动画讲解（已净化），界面为英文时使用
@@ -211,7 +272,8 @@ model ErrorItem {
   hasFigure        Boolean @default(false) // 识别时判断题目是否有配图
   figureSvg        String? // AI 用 SVG 重绘的题目配图（已净化），显示和打印时使用
   figureImage       String? // 识别时裁剪的原配图（PNG data URI），化学结构式等复杂图形可直接显示原图
-  figureSource      String  @default("svg") // 配图显示来源：svg（AI 重绘）| image（裁剪原图）
+  figureUploadImage String? // 用户手动上传的清晰配图（PNG/JPEG/WebP data URI），与原配图并存
+  figureSource      String  @default("svg") // 配图显示来源：svg（AI 重绘）| image（裁剪原图）| upload（上传配图）
   figureScale      Int     @default(100) // 配图显示与打印比例，10~200%
   figureAlign      String  @default("center") // 配图显示与打印位置：left | center | right
   answerSpacePx    Int?    // 打印时手动设置的题下留白高度（0~600 px），为空时按全局留白档位
@@ -222,6 +284,11 @@ model ErrorItem {
   masteryReason      String?
   masterySource      String?   // ai | rule
   masteryEvaluatedAt DateTime?
+
+  // 物化艾宾浩斯复习到期索引：避免每次「今日待复习」全表扫描错题与作答记录
+  nextReviewAt     DateTime?
+  reviewStage      Int?
+  reviewTimeZone   String?
   
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
@@ -234,7 +301,23 @@ model ErrorItem {
   
   // 列表、统计都按用户取错题并按时间排序；SQLite 不会自动给外键建索引
   @@index([userId, createdAt])
-  @@index([subjectId])
+  // 判重先按规范化哈希精确命中，未命中时按用户与题干长度粗筛
+  @@index([userId, normalizedHash])
+  @@index([userId, normalizedLength])
+  // 共享成员按错题本读取并按创建时间排序（不带 userId 条件）
+  @@index([subjectId, createdAt])
+  // 常用筛选 + 按时间排序：覆盖 (userId, 筛选列, createdAt) 的查询，避免取到候选后临时排序
+  @@index([userId, subjectId, createdAt])
+  @@index([userId, paperLevel, createdAt])
+  @@index([userId, questionType, createdAt])
+  // 试卷等级跨账号筛选、掌握度重评估队列与全站时间统计
+  @@index([paperLevel])
+  @@index([userId, masteryEvaluatedAt])
+  // 「今日待复习」到期索引：按用户/错题本直接检索到期题目
+  @@index([userId, nextReviewAt])
+  @@index([userId, subjectId, nextReviewAt])
+  @@index([userId, reviewTimeZone])
+  @@index([createdAt])
   @@unique([userId, seqNo])
 }
 
@@ -279,6 +362,10 @@ model PracticeRecord {
   // 智能练习历史题：作答记录引用生成题，题目删除后记录仍保留
   practiceQuestionId String?
   practiceQuestion   PracticeQuestion? @relation(fields: [practiceQuestionId], references: [id], onDelete: SetNull)
+  // 多小问逐问结果（JSON：index/result/score/wrongAnswerText/mistakeAnalysis）；整题 result/isCorrect/score 为汇总
+  subResults String?
+  // 本次作答的整题得分（各小问得分之和）；无小问或未设分值时为 null
+  score Float?
   
   createdAt DateTime @default(now())
 
@@ -331,6 +418,7 @@ model ExamPaper {
   resultsRecordedAt DateTime?
 
   questions  ExamQuestion[]
+  answerSheets ExamAnswerSheet[]
 
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
@@ -345,14 +433,18 @@ model ExamQuestion {
   order         Int
   errorItemId   String?
   errorItem     ErrorItem? @relation(fields: [errorItemId], references: [id], onDelete: SetNull)
+  bankQuestionId String?  // 真题库来源题目 ID 快照；无外键，题库删除后试卷仍保留题目快照
   sourceShortId String     // 来源题目短 ID 快照，原题删除后仍保留
+  mode          String?    // 单题出题方式：original 原题直出 | generate 举一反三变式；为空时回退 paper.mode
+  difficulty    String?    // 单题变式难度：easy | medium | hard | harder；原题为 null，变式为空时回退 paper.difficulty
   status        String     @default("pending") // pending | ready | failed
   questionText  String?
   answerText    String?
   analysis      String?
   figureSvg     String?    // 新题的 SVG 配图
   figureImage   String?    // 来源错题识别时裁剪的原配图快照（PNG data URI），可切换显示
-  figureSource  String     @default("svg") // 配图显示来源：svg（AI 重绘）| image（裁剪原图）
+  figureUploadImage String? // 来源错题手动上传的清晰配图快照，与图源配图并存
+  figureSource  String     @default("svg") // 配图显示来源：svg（AI 重绘）| image（裁剪原图）| upload（上传配图）
   figureScale   Int        @default(100) // 配图显示与打印比例，10~200%
   figureAlign   String     @default("center") // 配图显示与打印位置：left | center | right
   answerSpacePx Int?       // 打印时手动设置的题下留白高度（0~600 px），为空时按全局留白档位
@@ -360,10 +452,57 @@ model ExamQuestion {
   // 创建时从来源错题快照的题型；旧数据为 null，分组时回退读取关联错题当前题型
   questionType  String?
   error         String?
+  // 打印定位标记启用时记录的题目区域（JSON：page/x/y/w/h 归一化，跨页题多片段）
+  printRegions  String?
+  // 打印定位二维码的实际位置（JSON：page/x/y/w/h 归一化），供拍照批改按二维码还原版面坐标
+  qrMarkers     String?
   practiceRecordId String? // [DEPRECATED] 旧版一对一关联，部署校验要求保留已有列，改用 PracticeRecord.examQuestionId
   practiceRecords PracticeRecord[]
+  answerCrops   ExamAnswerCrop[]
 
   @@index([paperId, order])
+  // onDelete: SetNull 时 SQLite 不会自动建外键索引；删除错题需按 errorItemId 定位试卷题目
+  @@index([errorItemId])
+}
+
+/// 试卷作答照片：拍照批改上传的整页照片，按页保存并检测定位二维码锚点
+model ExamAnswerSheet {
+  id        String   @id @default(cuid())
+  paperId   String
+  paper     ExamPaper @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  page      Int      // 打印稿内容页号，从 1 开始
+  image     String   // 压缩后的整页照片（JPEG data URI）
+  width     Int
+  height    Int
+  // 检测到的二维码锚点（JSON：题目 ID + 归一化四角坐标 + 二维码模块数）
+  anchors   String?
+  crops     ExamAnswerCrop[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // 同一试卷同一页只保留一张照片，重新上传替换旧照片与切图
+  @@unique([paperId, page])
+  @@index([userId])
+}
+
+/// 按题目切出的作答区域图像；来源为二维码配准或人工框选
+model ExamAnswerCrop {
+  id         String @id @default(cuid())
+  sheetId    String
+  sheet      ExamAnswerSheet @relation(fields: [sheetId], references: [id], onDelete: Cascade)
+  questionId String
+  question   ExamQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  image      String // 切出的作答区域（JPEG data URI）
+  source     String @default("qr") // qr 按二维码配准 | manual 人工框选
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([sheetId, questionId])
+  @@index([questionId])
 }
 
 // 用户发起的 AI 调用记录，用于每日额度和用量统计（不含后台自动的掌握概率评估）
@@ -375,6 +514,8 @@ model AiUsage {
   createdAt DateTime @default(now())
 
   @@index([userId, createdAt])
+  // 全站按时间统计/清理 AI 用量
+  @@index([createdAt])
 }
 
 /// 每个用户按应用时区记录当天已预占的 AI 次数，供额度检查原子递增；属于运行统计，不进入备份
@@ -388,7 +529,6 @@ model AiDailyUsage {
   updatedAt DateTime @updatedAt
 
   @@unique([userId, day])
-  @@index([userId, day])
 }
 
 // 每次 AI 补全的 token 用量（含后台自动的掌握概率评估）；一次用户操作可能对应多次补全
@@ -400,8 +540,9 @@ model AiCompletion {
   task         String   // 补全任务，如 analyze、grading、tag-suggest
   provider     String   // 配置的 AI 渠道，如 openai、anthropic、deepseek
   model        String?
-  inputTokens  Int?
-  outputTokens Int?
+  inputTokens       Int?
+  cachedInputTokens Int?
+  outputTokens      Int?
   requestId    String?  // 服务商或网关返回的请求 ID
   durationMs   Int
   status       String   // succeeded | failed
@@ -536,4 +677,20 @@ model TelemetryError {
   @@index([createdAt])
   @@index([forwardedAt, createdAt])
   @@index([fingerprint, createdAt])
+}
+
+/// 外部媒体对象引用索引：加速 /api/media/resolve 鉴权（替代 5 表全表扫描）并支撑孤儿对象垃圾回收。
+model MediaRefIndex {
+  id        String   @id @default(cuid())
+  mediaRef  String
+  userId    String
+  subjectId String?
+  entity    String   // error_item | exam_question | exam_answer_sheet | exam_answer_crop | practice_record
+  entityId  String
+  createdAt DateTime @default(now())
+
+  @@unique([mediaRef, entity, entityId])
+  @@index([mediaRef])
+  @@index([userId, mediaRef])
+  @@index([entity, entityId])
 }

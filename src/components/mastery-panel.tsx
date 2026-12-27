@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useTimeZone } from "@/contexts/TimeZoneContext";
 import { formatDateTime } from "@/lib/date-time";
@@ -20,6 +20,10 @@ import type { PracticeHistoryResponse } from "@/types/api";
 
 interface MasteryPanelProps {
     errorItemId: string;
+    /** 错题的小问 JSON；多小问题目手动录入时按问标记结果 */
+    subQuestions?: string | null;
+    /** 外部切换手动标熟状态后递增，触发面板同步刷新 */
+    refreshKey?: number;
     /** 复习状态加载或被后台评估更新后回调，用于同步页面上的状态标签 */
     onMasteryStatusChange?: (status: MasteryStatus) => void;
 }
@@ -33,17 +37,21 @@ export const RESULT_BADGE_CLASS: Record<string, string> = {
     not_attempted: "bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-900",
 };
 
-export function MasteryPanel({ errorItemId, onMasteryStatusChange }: MasteryPanelProps) {
+export function MasteryPanel({ errorItemId, subQuestions, refreshKey = 0, onMasteryStatusChange }: MasteryPanelProps) {
     const { timeZone } = useTimeZone();
     const { t } = useLanguage();
     const [data, setData] = useState<PracticeHistoryResponse | null>(null);
     const [expanded, setExpanded] = useState<string | null>(null);
     const [polls, setPolls] = useState(0);
     const [adding, setAdding] = useState(false);
+    // 切题时组件保持挂载：请求序号用于丢弃上一题的晚到响应
+    const loadSeq = useRef(0);
 
     const load = useCallback(() => {
+        const seq = ++loadSeq.current;
         apiClient.get<PracticeHistoryResponse>(`/api/error-items/${errorItemId}/practice-records`)
             .then((result) => {
+                if (seq !== loadSeq.current) return;
                 setData(result);
                 onMasteryStatusChange?.(result.masteryStatus);
             })
@@ -51,7 +59,13 @@ export function MasteryPanel({ errorItemId, onMasteryStatusChange }: MasteryPane
             .catch(() => undefined);
     }, [errorItemId, onMasteryStatusChange]);
 
-    useEffect(load, [load]);
+    useEffect(() => {
+        load();
+        return () => {
+            // 切题或卸载后让尚未返回的记录请求失效
+            loadSeq.current += 1;
+        };
+    }, [load, refreshKey]);
 
     // 新增或删除记录后重新加载，并重新开始等待后台评估
     const reload = () => {
@@ -106,7 +120,7 @@ export function MasteryPanel({ errorItemId, onMasteryStatusChange }: MasteryPane
                             <span className="text-3xl font-bold">{percent}%</span>
                             <span className="flex items-center gap-2 text-xs text-muted-foreground">
                                 {isPending && <Loader2 className="h-3 w-3 animate-spin" />}
-                                <Badge variant="outline">{data.masterySource === "ai" ? t.mastery.aiEvaluated : t.mastery.estimated}</Badge>
+                                <Badge variant="outline">{data.masterySource === "manual" ? t.mastery.manualMarked : data.masterySource === "ai" ? t.mastery.aiEvaluated : t.mastery.estimated}</Badge>
                             </span>
                         </div>
                         <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
@@ -130,6 +144,7 @@ export function MasteryPanel({ errorItemId, onMasteryStatusChange }: MasteryPane
                     {adding && (
                         <PracticeRecordForm
                             errorItemId={errorItemId}
+                            subQuestions={subQuestions}
                             onCancel={() => setAdding(false)}
                             onSaved={() => {
                                 setAdding(false);
@@ -191,7 +206,7 @@ export function MasteryPanel({ errorItemId, onMasteryStatusChange }: MasteryPane
                                             )}
                                             {record.originalImageUrl && (
                                                 // 作答图片可能来自上传的数据 URL，按原始比例显示。
-                                                <img src={record.originalImageUrl} alt={t.editor.wrongAnswerText} className="max-h-96 max-w-full rounded object-contain" />
+                                                <img src={record.originalImageUrl} alt={t.editor.wrongAnswerText} loading="lazy" decoding="async" className="max-h-96 max-w-full rounded object-contain" />
                                             )}
                                             {record.answerText && (
                                                 <div className="border-t pt-2">

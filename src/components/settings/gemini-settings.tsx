@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ModelSelector } from "@/components/ui/model-selector";
@@ -7,6 +9,7 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { FieldLabel } from "@/components/settings/field-label";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { getProviderDocs } from "@/lib/ai/provider-docs";
+import type { ThinkingLevel } from "@/lib/ai/thinking-level";
 import type { AppConfig } from "@/types/api";
 
 type GeminiConfig = NonNullable<AppConfig["gemini"]>;
@@ -21,6 +24,8 @@ export function GeminiSettings({ value, onChange }: GeminiSettingsProps) {
     const { t } = useLanguage();
     const docs = getProviderDocs("gemini");
     const update = (key: keyof GeminiConfig, next: string) => onChange({ ...value, [key]: next });
+    const updateThinkingLevel = (level: ThinkingLevel | undefined) => onChange({ ...value, thinkingLevel: level });
+    const [showBaseUrl, setShowBaseUrl] = useState(() => Boolean(value?.baseUrl?.trim()));
 
     return (
         <div className="space-y-3 animate-in fade-in slide-in-from-top-2">
@@ -33,12 +38,25 @@ export function GeminiSettings({ value, onChange }: GeminiSettingsProps) {
                 />
             </div>
             <div className="space-y-2">
-                <Label>Base URL (Optional)</Label>
-                <Input
-                    value={value?.baseUrl || ''}
-                    onChange={(e) => update('baseUrl', e.target.value)}
-                    placeholder="https://generativelanguage.googleapis.com"
-                />
+                <button
+                    type="button"
+                    aria-expanded={showBaseUrl}
+                    onClick={() => setShowBaseUrl((prev) => !prev)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                >
+                    {showBaseUrl ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                    <span>{t.settings?.ai?.customBaseUrlToggle || "Custom Base URL (Optional)"}</span>
+                </button>
+                {showBaseUrl && (
+                    <div className="space-y-2 pt-1">
+                        <Label>Base URL (Optional)</Label>
+                        <Input
+                            value={value?.baseUrl || ''}
+                            onChange={(e) => update('baseUrl', e.target.value)}
+                            placeholder="https://generativelanguage.googleapis.com"
+                        />
+                    </div>
+                )}
             </div>
             <ModelSelector
                 provider="gemini"
@@ -46,6 +64,8 @@ export function GeminiSettings({ value, onChange }: GeminiSettingsProps) {
                 baseUrl={value?.baseUrl}
                 currentModel={value?.model}
                 onModelChange={(model) => update('model', model)}
+                thinkingLevel={value?.thinkingLevel}
+                onThinkingLevelChange={updateThinkingLevel}
                 docsHref={docs?.models}
             />
         </div>

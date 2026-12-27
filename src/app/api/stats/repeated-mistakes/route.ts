@@ -11,6 +11,7 @@ import { parseStatsRange, getRangeStart } from "@/lib/stats/stats-range";
 import { resolveStatsSubjectId } from "@/lib/stats/stats-filter";
 import { truncateQuestionPreview } from "@/lib/question/question-preview";
 import { withUser } from "@/lib/api-handler";
+import { accessibleErrorItemOwnerOrShareWhere } from "@/lib/notebook-access";
 import type { AuthenticatedContext } from "@/lib/api-handler";
 
 const logger = createLogger('api:stats:repeated-mistakes');
@@ -32,13 +33,17 @@ export const GET = withUser(async (req: Request, { user }: AuthenticatedContext)
         const rangeStart = getRangeStart(range, now, timeZone);
         const masteryThreshold = await getMasteryThreshold(userId);
 
-        // 时间范围与学科筛选（学科按错题的 subjectId）
+        const accessibleWhere = accessibleErrorItemOwnerOrShareWhere(userId);
+        // 时间范围与学科筛选（学科按错题的 subjectId，并叠加当前仍可访问的错题权限）
         const scopedWhere: Prisma.PracticeRecordWhereInput = {
             userId,
             result: 'wrong',
             errorItemId: { not: null },
             ...(rangeStart ? { createdAt: { gte: rangeStart } } : {}),
-            ...(subjectId ? { errorItem: { subjectId } } : {}),
+            errorItem: {
+                ...(subjectId ? { subjectId } : {}),
+                ...accessibleWhere,
+            },
         };
 
         // 先按错题分组统计出错次数，只取前 10
@@ -59,12 +64,14 @@ export const GET = withUser(async (req: Request, { user }: AuthenticatedContext)
         // 再查询错题的必要字段，不读图片、动画等大字段
         const [errorItems, lastWrongRecords] = await Promise.all([
             prisma.errorItem.findMany({
-                where: { id: { in: errorItemIds } },
+                where: { id: { in: errorItemIds }, ...accessibleWhere },
                 select: {
                     id: true,
                     shortId: true,
                     questionText: true,
+                    masteryLevel: true,
                     masteryProbability: true,
+                    masterySource: true,
                     subject: { select: { name: true } },
                     _count: { select: { practiceRecords: { where: { result: { not: null } } } } },
                 },
@@ -91,7 +98,7 @@ export const GET = withUser(async (req: Request, { user }: AuthenticatedContext)
             preview: truncateQuestionPreview(item.questionText),
             wrongCount: groups.find(g => g.errorItemId === item.id)?._count.id ?? 0,
             lastWrongAt: formatDateTime(lastWrongAtMap.get(item.id) ?? now, 'yyyy-MM-dd', timeZone),
-            masteryStatus: masteryStatusOf(item._count.practiceRecords, item.masteryProbability, masteryThreshold),
+            masteryStatus: masteryStatusOf(item._count.practiceRecords, item.masteryProbability, masteryThreshold, item.masterySource, item.masteryLevel),
         }));
 
         // 保持出错次数降序

@@ -9,6 +9,8 @@ import { describeQuestion, findRunningTask, reserveBackgroundTask, runReservedTa
 import { serializeWrite } from "@/lib/db-write-queue";
 import { consumeAiQuota } from "@/lib/ai-quota";
 import { withRecoverableResponse } from "@/lib/recoverable-response";
+import { canWriteNotebook, errorItemAccessSelect, resolveErrorItemRole } from "@/lib/notebook-access";
+import { persistOptionalImageValue, resolveImageToDataUrl, toClientMediaUrl } from "@/lib/media/persist";
 import { z } from "zod";
 
 const logger = createLogger('api:error-items:figure');
@@ -34,15 +36,16 @@ async function handlePost(
         if (!parsedBody.success) return badRequest("INVALID_IMAGE");
         const item = await prisma.errorItem.findUnique({
             where: { id },
-            select: { userId: true, shortId: true, originalImageUrl: true, questionText: true },
+            select: { ...errorItemAccessSelect(user.id), shortId: true, originalImageUrl: true, questionText: true, figureUploadImage: true },
         });
-        if (!item || item.userId !== user.id) {
+        if (!item || !canWriteNotebook(resolveErrorItemRole(user.id, item))) {
             return notFound("Item not found");
         }
 
-        // 原图以 data URL 保存；文字录入的题目没有原图，无法重绘
-        const match = item.originalImageUrl?.match(/^data:([^;]+);base64,([\s\S]+)$/);
+        // 原图可能为 data URL 或外部 media: 引用；文字录入的题目没有原图，无法重绘
         const cropped = parsedBody.data.imageBase64?.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+=*)$/);
+        const resolvedOriginal = cropped ? null : await resolveImageToDataUrl(item.originalImageUrl);
+        const match = resolvedOriginal?.match(/^data:([^;]+);base64,([\s\S]+)$/);
         if (!cropped && !match) {
             return badRequest("NO_ORIGINAL_IMAGE");
         }
@@ -71,15 +74,33 @@ async function handlePost(
         const updated = await runReservedTask(handle, async () => {
             const ai = await getAIService({ userId: user.id, kind: 'figure' });
             const figure = await ai.generateFigureSvg(imageBase64, mimeType, item.questionText);
+            const persistedFigureImage = figure.hasFigure && figure.figureImage
+                ? await persistOptionalImageValue(figure.figureImage)
+                : undefined;
+            const updateData = figure.hasFigure
+                ? {
+                    hasFigure: true,
+                    figureSvg: figure.figureSvg,
+                    ...(persistedFigureImage ? { figureImage: persistedFigureImage } : {}),
+                }
+                : {
+                    hasFigure: Boolean(item.figureUploadImage),
+                    figureSvg: null,
+                    figureImage: null,
+                    figureSource: item.figureUploadImage ? 'upload' : 'svg',
+                };
             return prisma.errorItem.update({
                 where: { id },
-                data: { hasFigure: figure.hasFigure, figureSvg: figure.figureSvg, ...(figure.figureImage ? { figureImage: figure.figureImage } : {}) },
-                select: { hasFigure: true, figureSvg: true, figureImage: true },
+                data: updateData,
+                select: { hasFigure: true, figureSvg: true, figureImage: true, figureSource: true },
             });
         });
 
         logger.info({ errorItemId: id, hasFigure: updated.hasFigure, svgLength: updated.figureSvg?.length ?? 0 }, 'Figure regenerated');
-        return NextResponse.json(updated);
+        return NextResponse.json({
+            ...updated,
+            ...(updated.figureImage !== undefined ? { figureImage: toClientMediaUrl(updated.figureImage) } : {}),
+        });
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         logger.error({ error: message }, 'Error regenerating figure');
@@ -90,3 +111,49 @@ async function handlePost(
 
 /** 耗时 AI 请求：浏览器中断连接后，前端可通过 /api/requests/:id 取回响应 */
 export const POST = withRecoverableResponse(withUser(handlePost));
+
+/**
+ * DELETE /api/error-items/:id/figure
+ * 清空错题的全部配图（AI 重绘 SVG、裁剪原配图、手动上传配图），并将 figureSource 复位为 'svg'。
+ */
+export const DELETE = withUser(async (
+    _req: Request,
+    { user, params }: RouteContext & AuthenticatedContext
+) => {
+    const { id } = await params;
+
+    try {
+        const item = await prisma.errorItem.findUnique({
+            where: { id },
+            select: errorItemAccessSelect(user.id),
+        });
+        if (!item || !canWriteNotebook(resolveErrorItemRole(user.id, item))) {
+            return notFound("Item not found");
+        }
+
+        const updated = await prisma.errorItem.update({
+            where: { id },
+            data: {
+                hasFigure: false,
+                figureSvg: null,
+                figureImage: null,
+                figureUploadImage: null,
+                figureSource: 'svg',
+            },
+            select: {
+                hasFigure: true,
+                figureSvg: true,
+                figureImage: true,
+                figureUploadImage: true,
+                figureSource: true,
+                updatedAt: true,
+            },
+        });
+
+        logger.info({ errorItemId: id }, 'Figure cleared');
+        return NextResponse.json(updated);
+    } catch (error) {
+        logger.error({ error }, 'Error clearing figure');
+        return internalError("Failed to clear figure");
+    }
+});

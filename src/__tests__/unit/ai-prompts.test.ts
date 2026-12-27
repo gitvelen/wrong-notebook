@@ -47,7 +47,17 @@ describe('AI Prompts', () => {
             expect(prompt).toContain('<figure_box>');
             expect(prompt).toContain('归一化到 0~1000');
             expect(prompt).not.toContain('<figure_svg>');
-            expect(prompt).toContain('14 个 XML 标签');
+            expect(prompt).toContain('15 个 XML 标签');
+        });
+
+        it('多小问题目要求输出结构化小问，并允许该标签内使用 JSON', () => {
+            const prompt = generateAnalyzePrompt('zh', 7, '数学');
+            expect(prompt).toContain('<sub_questions>');
+            expect(prompt).toContain('"stem"');
+            expect(prompt).toContain('"tags"');
+            expect(prompt).toContain('"auxTags"');
+            expect(prompt).toContain('单小问或没有小问时输出 []');
+            expect(prompt).toContain('例外：<sub_questions> 标签内使用 JSON 数组');
         });
 
         it('单独重绘配图的提示词带上题干用于核对标注', () => {
@@ -271,6 +281,31 @@ describe('AI Prompts', () => {
         it('默认难度应该是 MEDIUM', () => {
             const prompt = generateSimilarQuestionPrompt('zh', originalQuestion, knowledgePoints);
             expect(prompt.toUpperCase()).toContain('MEDIUM');
+        });
+
+        it('指定题型时注入对应题型规则并覆盖默认填空/解答约束', () => {
+            const single = generateSimilarQuestionPrompt('zh', originalQuestion, knowledgePoints, 'medium', { questionType: 'single_choice' });
+            expect(single).toContain('本次必须生成单选题');
+            expect(single).toContain('A、B、C、D');
+            expect(single).not.toContain('只能生成填空题或解答题');
+            expect(single.endsWith('analysis 说明选择理由。')).toBe(true);
+
+            const multiple = generateSimilarQuestionPrompt('zh', originalQuestion, knowledgePoints, 'medium', { questionType: 'multiple_choice' });
+            expect(multiple).toContain('本次必须生成多选题');
+            expect(multiple).not.toContain('只能生成填空题或解答题');
+
+            const trueFalse = generateSimilarQuestionPrompt('zh', originalQuestion, knowledgePoints, 'medium', { questionType: 'true_false' });
+            expect(trueFalse).toContain('本次必须生成判断题');
+            expect(trueFalse).toContain('answer_text 只写“正确”或“错误”');
+            expect(trueFalse).not.toContain('只能生成填空题或解答题');
+
+            const english = generateSimilarQuestionPrompt('en', originalQuestion, knowledgePoints, 'medium', { questionType: 'single_choice' });
+            expect(english).toContain('MUST be a single-choice question');
+        });
+
+        it('未指定题型时保持默认填空/解答规则', () => {
+            const prompt = generateSimilarQuestionPrompt('zh', originalQuestion, knowledgePoints, 'medium', { questionType: 'fill_blank' });
+            expect(prompt).toContain('只能生成填空题或解答题');
         });
     });
 
@@ -642,6 +677,29 @@ describe('知识点重新标注提示词', () => {
         const prompt = generateTagSuggestPrompt({ questionText: '1+1=?', subject: '数学', allowedTags: ['加法'] });
         expect(prompt).toContain('只能从【可选知识点】中选择');
         expect(prompt).not.toContain('必须原样复用');
+    });
+
+    it('多小问时要求逐问选择知识点，并输出 subTags', () => {
+        const prompt = generateTagSuggestPrompt({
+            questionText: '（1）作轴对称图形；（2）求 PA+PB 最小',
+            subject: '数学',
+            allowedTags: ['轴对称', '将军饮马'],
+            subQuestionCount: 2,
+        });
+        expect(prompt).toContain('【小问】');
+        expect(prompt).toContain('本题含 2 个小问');
+        expect(prompt).toContain('data.subQuestions');
+        expect(prompt).not.toContain('第 1 小问：');
+        expect(prompt).not.toContain('第 1 小问答案：');
+        expect(prompt).toContain('【小问知识点要求】');
+        expect(prompt).toContain('"subTags"');
+        expect(prompt).not.toContain('{{');
+    });
+
+    it('没有小问时不要求 subTags', () => {
+        const prompt = generateTagSuggestPrompt({ questionText: '1+1=?', subject: '数学', allowedTags: ['加法'] });
+        expect(prompt).not.toContain('【小问】');
+        expect(prompt).not.toContain('subTags');
     });
 });
 

@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mocks = vi.hoisted(() => ({
     getServerSession: vi.fn(),
     analyzeImage: vi.fn(),
+    generateSimilarQuestion: vi.fn(),
     withAccessToken: vi.fn(),
     userFindUnique: vi.fn(),
 }));
@@ -21,6 +22,7 @@ vi.mock('@/lib/ai/anthropic-provider', () => ({
     DEFAULT_ANTHROPIC_MODEL: 'claude-sonnet-5-5',
     AnthropicProvider: class {
         analyzeImage = mocks.analyzeImage;
+        generateSimilarQuestion = mocks.generateSimilarQuestion;
         observeCompletions = vi.fn();
     },
 }));
@@ -87,6 +89,17 @@ describe('POST /api/ai/test', () => {
         expect(mocks.withAccessToken.mock.calls[0][0]).toBe('global');
     });
 
+    it('模型不存在时按 AI_NOT_FOUND 直接报错，不再误报视觉不支持或继续文本测试', async () => {
+        mocks.getServerSession.mockResolvedValue({ user: { id: 'a1', email: 'admin@localhost', role: 'admin' }, expires: '2099-01-01' });
+        mocks.userFindUnique.mockResolvedValue({ id: 'a1', role: 'admin' });
+        mocks.analyzeImage.mockRejectedValue(new Error('AI_NOT_FOUND: model does not exist'));
+
+        const data = await (await POST(makeRequest({ provider: 'anthropic', apiKey: 'k' }))).json();
+
+        expect(data).toMatchObject({ success: false, visionError: 'AI_NOT_FOUND', textError: 'AI_NOT_FOUND' });
+        expect(mocks.generateSimilarQuestion).not.toHaveBeenCalled();
+    });
+
     it('MiniMax Code 未登录时返回 AI_AUTH_ERROR', async () => {
         mocks.getServerSession.mockResolvedValue({ user: { id: 'a1', email: 'admin@localhost', role: 'admin' }, expires: '2099-01-01' });
         mocks.userFindUnique.mockResolvedValue({ id: 'a1', role: 'admin' });
@@ -95,6 +108,15 @@ describe('POST /api/ai/test', () => {
         const data = await (await POST(makeRequest({ provider: 'minimax-code' }))).json();
 
         expect(data).toMatchObject({ success: false, visionError: 'AI_AUTH_ERROR', textError: 'AI_AUTH_ERROR' });
+        expect(mocks.analyzeImage).not.toHaveBeenCalled();
+    });
+
+    it.each(['http://169.254.169.254/latest/meta-data/', 'http://[fd00:ec2::254]'])('拒绝云元数据地址 %s，返回 400 且不调用 AI', async (baseUrl) => {
+        mocks.getServerSession.mockResolvedValue({ user: { id: 'a1', email: 'admin@localhost', role: 'admin' }, expires: '2099-01-01' });
+        mocks.userFindUnique.mockResolvedValue({ id: 'a1', role: 'admin' });
+
+        const response = await POST(makeRequest({ provider: 'anthropic', apiKey: 'k', baseUrl }));
+        expect(response.status).toBe(400);
         expect(mocks.analyzeImage).not.toHaveBeenCalled();
     });
 });

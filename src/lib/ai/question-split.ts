@@ -8,7 +8,7 @@
  * - JSON 被截断时只保留完整的题目并提示，没有任何有效题目时视为返回异常。
  */
 import { z } from 'zod';
-import { stripThinkingTags } from './schema';
+import { extractJsonObject, stripThinkingTags } from './json';
 import { joinLines, MAX_SPLIT_QUESTIONS, stripDottedQuestionNumber, stripQuestionNumber } from '../question-split/text';
 import type { DraftItemFlag, DraftRegion, DraftWarning } from '../question-split/draft';
 import { MAX_ITEM_REGIONS, MIN_REGION_SIZE } from '../question-split/draft';
@@ -50,6 +50,10 @@ export interface SplitQuestion {
     /** 图片分题的区域，相对坐标 0～1；文字分题为空 */
     regions: DraftRegion[];
     hasFigure: boolean;
+    /** 图片/多页分题识别到明显错题批改痕迹 */
+    hasMistakeMark: boolean;
+    /** 图片/多页分题识别为听力题 */
+    isListening: boolean;
     flags: DraftItemFlag[];
 }
 
@@ -75,6 +79,8 @@ const rawQuestion = z.object({
     analysis: z.string().nullish(),
     regions: z.array(z.unknown()).nullish(),
     hasFigure: z.boolean().nullish(),
+    hasMistakeMark: z.boolean().nullish(),
+    isListening: z.boolean().nullish(),
     unclear: z.boolean().nullish(),
     partial: z.boolean().nullish(),
 }).passthrough();
@@ -122,18 +128,12 @@ function salvageQuestions(text: string): unknown[] {
 
 /** 解析模型回复中的 JSON；被截断时尽量取回完整的题目 */
 function readJson(text: string): { value: z.infer<typeof rawResult>; truncated: boolean } {
-    let body = stripThinkingTags(text);
-    const block = body.match(/```(?:json)?\s*([\s\S]*?)```/);
-    if (block) body = block[1];
-    const start = body.indexOf('{');
-    const end = body.lastIndexOf('}');
-    if (start !== -1 && end > start) {
-        try {
-            const parsed = rawResult.safeParse(JSON.parse(body.slice(start, end + 1)));
-            if (parsed.success) return { value: parsed.data, truncated: false };
-        } catch {
-            // 继续尝试取回截断的内容
-        }
+    const body = stripThinkingTags(text);
+    try {
+        const parsed = rawResult.safeParse(extractJsonObject(body));
+        if (parsed.success) return { value: parsed.data, truncated: false };
+    } catch {
+        // 继续尝试取回截断的内容
     }
     const salvaged = salvageQuestions(body);
     if (salvaged.length === 0) throw new Error('AI_RESPONSE_ERROR: invalid question split output');
@@ -200,6 +200,8 @@ function parseTextSplit(questions: unknown[], lines: string[]): QuestionSplitRes
             section: parsed.data.section?.trim().slice(0, 500) || null,
             regions: [],
             hasFigure: false,
+            hasMistakeMark: false,
+            isListening: false,
             flags: [],
         });
     }
@@ -248,6 +250,8 @@ function parseImageSplit(questions: unknown[], quality: string | null | undefine
             section: parsed.data.section?.trim().slice(0, 500) || null,
             regions,
             hasFigure: parsed.data.hasFigure === true,
+            hasMistakeMark: parsed.data.hasMistakeMark === true,
+            isListening: parsed.data.isListening === true,
             flags,
         });
     }
@@ -287,12 +291,3 @@ export function parseQuestionSplit(text: string, input: QuestionSplitInput): Que
     return { ...parsed, questions: parsed.questions.slice(0, MAX_SPLIT_QUESTIONS), ignored, warnings };
 }
 
-/** 供应商因模型不支持图片输入而拒绝请求 */
-export function isImageUnsupportedError(error: unknown): boolean {
-    const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
-    return /(image|vision|multimodal|multi-modal|图片|图像|视觉|多模态)/.test(message)
-        && /(not support|unsupported|does not accept|cannot|invalid content type|not allowed|不支持|无法处理)/.test(message);
-}
-
-/** 图片分题失败时的错误码：模型不支持图片时给出明确提示 */
-export const AI_IMAGE_NOT_SUPPORTED = 'AI_IMAGE_NOT_SUPPORTED';

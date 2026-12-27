@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
     AUTO_ANSWER_SPACE_PX,
+    COMPACT_AUTO_ANSWER_SPACE_MAX_PX,
+    FILL_ANSWER_SPACE_MAX_PX,
+    FILL_ANSWER_SPACE_WIDTH_RATIO,
     FIXED_ANSWER_SPACE_PX,
     MAX_CUSTOM_ANSWER_SPACE_PX,
     MIN_CUSTOM_ANSWER_SPACE_PX,
@@ -10,6 +13,7 @@ import {
     normalizeCustomAnswerSpacePx,
     countQuestionParts,
     detectQuestionKind,
+    estimateTextWidthPx,
     getAnswerSpacePx,
     isAnswerSpaceMode,
     resolveQuestionAnswerSpacePx,
@@ -41,6 +45,11 @@ describe('detectQuestionKind', () => {
         expect(detectQuestionKind('$x = \\underline{\\quad}$')).toBe('fill');
         expect(detectQuestionKind('已知函数。（1）当 x=1 时，y=____；（2）求函数的最小值。')).toBe('solution');
         expect(detectQuestionKind('如图，已知 AB=____，求证：△ABC ≌ △DEF。')).toBe('solution');
+    });
+
+    it('识别圈号选择题（①②③）与多小问纯填空题，避免误判为大题留出大片空白', () => {
+        expect(detectQuestionKind('用算式26-12解决的问题是（ ）。\n①凡凡有多少朵小红花\n②乐乐有多少朵小红花\n③阳阳比凡凡多多少朵小红花')).toBe('choice');
+        expect(detectQuestionKind('（1）▲+▲+▲=15，▲=（ ）；（2）★+★=20，★=（___）')).toBe('fill');
     });
 
     it('乘号和函数括号不影响判断，其余按解答题处理', () => {
@@ -76,6 +85,31 @@ describe('getAnswerSpacePx', () => {
         expect(getAnswerSpacePx('auto', '（1）（2）（3）（4）（5）（6）（7）')).toBe(SOLUTION_MAX_PX);
         expect(AUTO_ANSWER_SPACE_PX.fill).toBeLessThan(AUTO_ANSWER_SPACE_PX.solution);
     });
+
+    it('填空题按答案文字宽度扩展留白，至少为宽度的 1.3 倍', () => {
+        // 「北京」两个全角字约 32px，1.3 倍向上取整为 42px
+        expect(getAnswerSpacePx('auto', '中国的首都是 ______。', '北京')).toBe(42);
+        // 「x=4」三个半角字符约 24px，1.3 倍向上取整为 32px
+        expect(getAnswerSpacePx('auto', '1 + 1 = ____', 'x=4')).toBe(32);
+        // 空答案或纯空白答案保持下限
+        expect(getAnswerSpacePx('auto', '1 + 1 = ____', '')).toBe(AUTO_ANSWER_SPACE_PX.fill);
+        expect(getAnswerSpacePx('auto', '1 + 1 = ____', '   ')).toBe(AUTO_ANSWER_SPACE_PX.fill);
+        expect(getAnswerSpacePx('auto', '1 + 1 = ____', null)).toBe(AUTO_ANSWER_SPACE_PX.fill);
+    });
+
+    it('填空题长答案留白按比例计算但不超过上限，避免版面溢出', () => {
+        const longAnswer = '长'.repeat(100);
+        const width = estimateTextWidthPx(longAnswer);
+        expect(width).toBeGreaterThan(FILL_ANSWER_SPACE_MAX_PX / FILL_ANSWER_SPACE_WIDTH_RATIO);
+        expect(getAnswerSpacePx('auto', '填空 ______。', longAnswer)).toBe(FILL_ANSWER_SPACE_MAX_PX);
+    });
+
+    it('固定留白档位不受答案宽度影响，非填空题也不按答案扩展', () => {
+        expect(getAnswerSpacePx('small', '填空 ______。', '长'.repeat(100))).toBe(FIXED_ANSWER_SPACE_PX.small);
+        expect(getAnswerSpacePx('auto', '求解方程 $x^2=4$。', 'x=4')).toBe(AUTO_ANSWER_SPACE_PX.solution);
+        expect(getAnswerSpacePx('auto', '（1）求 a；（2）求 b。', 'a=1，b=2'))
+            .toBe(AUTO_ANSWER_SPACE_PX.solution + SOLUTION_EXTRA_PER_PART_PX);
+    });
 });
 
 describe('isAnswerSpaceMode', () => {
@@ -96,10 +130,20 @@ describe('clampAnswerSpacePx & resolveQuestionAnswerSpacePx', () => {
     });
 
     it('单题自定义留白优先于全局模式，未设置时回退到全局模式', () => {
-        expect(resolveQuestionAnswerSpacePx('auto', '1 + 1 = ____', 200)).toBe(200);
-        expect(resolveQuestionAnswerSpacePx('large', '求解。', 0)).toBe(0);
+        expect(resolveQuestionAnswerSpacePx('auto', '1 + 1 = ____', 200, '北京')).toBe(200);
+        expect(resolveQuestionAnswerSpacePx('large', '求解。', 0, '北京')).toBe(0);
         expect(resolveQuestionAnswerSpacePx('auto', '1 + 1 = ____', null)).toBe(AUTO_ANSWER_SPACE_PX.fill);
+        expect(resolveQuestionAnswerSpacePx('auto', '中国的首都是 ______。', null, '北京')).toBe(42);
         expect(resolveQuestionAnswerSpacePx('small', '求解。', undefined)).toBe(FIXED_ANSWER_SPACE_PX.small);
+    });
+
+    it('优先采用已知的标准题型，并在紧凑模式下限制自动留白上限', () => {
+        expect(getAnswerSpacePx('auto', '一段无明显选项标记的题干', 'A', 'single_choice')).toBe(AUTO_ANSWER_SPACE_PX.choice);
+        expect(getAnswerSpacePx('auto', '一段无明显标记的题干', '对', 'true_false')).toBe(AUTO_ANSWER_SPACE_PX.judgment);
+        expect(resolveQuestionAnswerSpacePx('auto', '（1）求 a；（2）求 b。', null, null, 'solution', true))
+            .toBe(COMPACT_AUTO_ANSWER_SPACE_MAX_PX);
+        // 单题手动留白不受紧凑模式上限影响
+        expect(resolveQuestionAnswerSpacePx('auto', '求解。', 260, null, 'solution', true)).toBe(260);
     });
 });
 

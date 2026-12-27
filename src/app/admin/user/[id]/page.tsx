@@ -14,6 +14,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "@/lib/feedback";
+import { useAdminViewAs } from "@/contexts/AdminViewAsContext";
+import { navigateAfterViewAsChange } from "@/lib/admin-view-as";
 import { AdminUserDetail } from "@/types/api";
 
 export default function AdminUserDetailPage() {
@@ -22,6 +24,7 @@ export default function AdminUserDetailPage() {
     const router = useRouter()
     const params = useParams()
     const { t } = useLanguage()
+    const { switchViewingAs } = useAdminViewAs()
     const [data, setData] = useState<AdminUserDetail | null>(null)
     usePageTitle(t.admin.dashboard.title, data?.user.name || data?.user.email)
     const [loading, setLoading] = useState(true)
@@ -44,9 +47,8 @@ export default function AdminUserDetailPage() {
     const enterViewAs = async (destination: string) => {
         setEntering(true)
         try {
-            await apiClient.post("/api/admin/view-as", { userId })
-            router.push(destination)
-            router.refresh()
+            await switchViewingAs(userId, data ? { id: data.user.id, name: data.user.name ?? null, email: data.user.email } : undefined)
+            navigateAfterViewAsChange(destination)
         } catch (error) {
             frontendLogger.error('[AdminUserDetail]', 'Failed to enter view-as mode', { error })
             toast.error(t.admin?.viewAs?.enterFailed || "Failed to view as this user")

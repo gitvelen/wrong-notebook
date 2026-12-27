@@ -64,13 +64,13 @@ vi.mock('@/lib/mastery', async (importOriginal) => ({
 import { GET as LIST } from '@/app/api/import-tasks/route';
 import { POST as CREATE } from '@/app/api/import-batches/route';
 import { DELETE as DISCARD, GET as GET_BATCH, PATCH } from '@/app/api/import-batches/[id]/route';
+import { DELETE as DISCARD_TASK } from '@/app/api/import-tasks/[id]/route';
 import { POST as START } from '@/app/api/import-batches/[id]/start/route';
 import { POST as RETRY } from '@/app/api/import-batches/[id]/retry/route';
 import { POST as CONFIRM_ALL } from '@/app/api/import-batches/[id]/confirm-all/route';
 import { POST as READ } from '@/app/api/import-batches/[id]/read/route';
 import { POST as FIX_TEXT } from '@/app/api/import-batches/[id]/fix-text/route';
 import { POST as CONFIRM_TASK } from '@/app/api/import-tasks/[id]/confirm/route';
-import { DELETE as DISCARD_TASK } from '@/app/api/import-tasks/[id]/route';
 import { waitForImportBatchTasksForTest } from '@/lib/import/import-batches';
 import { register, simulateRestartForTest, waitForImportTaskForTest } from '@/lib/import/import-tasks';
 import { runQuestionImportTransaction } from '@/lib/question/question-deduplication';
@@ -405,6 +405,35 @@ describe('文字多题批次', () => {
 
         expect((await READ(json({}), params(batch.id))).status).toBe(200);
         expect((await getBatch(batch.id)).batch.unread).toBe(false);
+    });
+
+    it('批次中的待校对题可逐题放弃：删除该题任务，其余题与批次保留，已入库的错题不受影响', async () => {
+        await database.user.update({ where: { id: 'user-1' }, data: { confirmBeforeImport: true } });
+        const { batch } = await create({ source: 'text', text: '1．计算 1 + 1。\n2．计算 2 + 2。\n3．计算 3 + 3。' });
+        await start(batch.id, { version: batch.version });
+        await waitForImportBatchTasksForTest(batch.id);
+        let { batch: current } = await getBatch(batch.id);
+        expect(current).toMatchObject({ phase: 'attention', counts: { total: 3, review: 3, saved: 0 } });
+
+        const first = current.tasks[0];
+        expect((await DISCARD_TASK(json({}, 'DELETE'), params(first.id))).status).toBe(200);
+        ({ batch: current } = await getBatch(batch.id));
+        expect(current).toMatchObject({ phase: 'attention', counts: { total: 2, review: 2, saved: 0 } });
+        expect(current.tasks.map((task: { id: string }) => task.id)).not.toContain(first.id);
+        expect(await database.importTask.count({ where: { batchId: batch.id } })).toBe(2);
+        expect(await database.errorItem.count()).toBe(0);
+
+        // 本 fork 与上游不同：批内的题全部放弃后批次一并删除，不留空批次（见下方「批次内逐题丢弃」）；仍未入库
+        const remaining = [...current.tasks];
+        for (const [index, task] of remaining.entries()) {
+            const discarded = await DISCARD_TASK(json({}, 'DELETE'), params(task.id));
+            expect(discarded.status).toBe(200);
+            expect(await discarded.json()).toEqual({ success: true, batchDeleted: index === remaining.length - 1 });
+        }
+        expect((await GET_BATCH(new Request(`http://localhost/api/import-batches/${batch.id}`), params(batch.id))).status).toBe(404);
+        expect(await database.importBatch.count({ where: { id: batch.id } })).toBe(0);
+        expect(await database.importTask.count({ where: { batchId: batch.id } })).toBe(0);
+        expect(await database.errorItem.count()).toBe(0);
     });
 
     it('AI 分题：只按行号取原文，模型改写或越界的范围不采用，未归入的行列为未计入内容', async () => {
@@ -1459,21 +1488,23 @@ describe('批次内逐题丢弃', () => {
         expect(await database.errorItem.count({ where: { questionText: '校对后：计算 1 + 1。' } })).toBe(1);
     });
 
-    it('批内有题正在保存：该题不能丢弃；丢弃别的题后批次保留', async () => {
+    it('批内有题正在保存：丢弃别的题后批次保留；该题也能丢弃，作为最后一题时批次一并删除', async () => {
         const { id, tasks } = await reviewBatch('1．计算 1 + 1。\n【答案】2\n\n2．计算 2 + 2。\n【答案】4\n\n3．计算 3 + 3。\n【答案】6');
         // 登记为「本进程正在执行」，保存中的任务才不会被当成中断
         const release = register(tasks[0].id);
         await database.importTask.update({ where: { id: tasks[0].id }, data: { status: 'saving' } });
 
-        const busy = await discardTask(tasks[0].id);
-        expect(busy.status).toBe(409);
-        expect((await busy.json()).message).toBe('IMPORT_TASK_BUSY');
-        expect(await database.importTask.count({ where: { id: tasks[0].id } })).toBe(1);
-
         for (const task of tasks.slice(1)) expect((await discardTask(task.id)).status).toBe(200);
         const { batch } = await getBatch(id);
         expect(batch).toMatchObject({ phase: 'processing', counts: { total: 1, active: 1 } });
         expect(await database.importBatch.count({ where: { id } })).toBe(1);
+
+        // 保存中的题同样可以丢弃（尚未提交的保存由任务写入钩子整笔回滚）；它是批内最后一题，批次一并删除
+        const discarded = await discardTask(tasks[0].id);
+        expect(discarded.status).toBe(200);
+        expect(await discarded.json()).toEqual({ success: true, batchDeleted: true });
+        expect(await database.importTask.count({ where: { id: tasks[0].id } })).toBe(0);
+        expect(await database.importBatch.count({ where: { id } })).toBe(0);
         release();
     });
 

@@ -2,8 +2,10 @@
  * 知识点重新标注提示词模板与生成函数
  */
 
-import { gradeSemesterToDisplayName } from './shared';
+import { gradeSemesterToDisplayName, promptDataReference } from './shared';
 import { DIFFICULTY_STARS_RULES, QUESTION_TYPE_RULES, replaceVariables } from './shared';
+import type { CustomQuestionTypeInfo } from '../../question/custom-question-type';
+import { buildQuestionTypeRules } from '../../question/custom-question-type';
 
 /**
  * 知识点重新标注提示词模板
@@ -30,6 +32,8 @@ export const DEFAULT_TAG_SUGGEST_TEMPLATE = `【角色与核心任务 (ROLE AND 
 
 {{grade_instruction}}
 
+{{sub_questions_section}}
+
 【可选知识点】
 {{allowed_tags}}
 
@@ -40,11 +44,11 @@ export const DEFAULT_TAG_SUGGEST_TEMPLATE = `【角色与核心任务 (ROLE AND 
 ${DIFFICULTY_STARS_RULES}
 
 【题型规则】
-${QUESTION_TYPE_RULES}
+{{question_type_rules}}
 
 【输出格式】
 只输出一个 JSON 对象，不要输出任何其他内容（difficultyStars 为 1~5 的整数，questionType 为上述 key 之一）：
-{"tags": ["知识点1", "知识点2"], "difficultyStars": 3, "questionType": "single_choice"}`;
+{"tags": ["知识点1", "知识点2"],{{sub_tags_output}}"difficultyStars": 3, "questionType": "single_choice"}`;
 
 /** 有课程知识点库：只能从清单中选择 */
 const LIBRARY_SELECTION_RULES = `1. 只能从【可选知识点】中选择，必须与清单中的名称**完全一致**，不要改写、不要自创。
@@ -72,9 +76,25 @@ export function generateTagSuggestPrompt(input: {
   allowedTags: string[];
   gradeSemester?: string | null;
   allowCustom?: boolean;
+  customQuestionTypes?: readonly CustomQuestionTypeInfo[];
+  /** 多小问题目的小问数量；题干与答案作为材料只保留在 user JSON 的 data.subQuestions 中 */
+  subQuestionCount?: number;
 }): string {
   const allowCustom = input.allowCustom === true;
   const allowedTags = input.allowedTags.map((tag) => `"${tag}"`).join('、');
+  const subQuestionCount = input.subQuestionCount ?? 0;
+  const hasSubQuestions = subQuestionCount > 0;
+  const subQuestionsSection = hasSubQuestions
+    ? `【小问】
+本题含 ${subQuestionCount} 个小问，${promptDataReference('subQuestions')}（按 index 顺序），逐问选择知识点。
+
+【小问知识点要求】
+为每个小问分别选择知识点，输出 subTags；tags 是该小问的核心知识点，auxTags 是解题所需的辅助知识点（没有则输出空数组）。
+整题 tags 仍选 1 到 5 个，作为各小问标签的汇总；小问标签也必须来自【可选知识点】且名称完全一致。`
+    : '';
+  const subTagsOutput = hasSubQuestions
+    ? `"subTags": [{"index": 1, "tags": ["第 1 小问核心知识点"], "auxTags": ["第 1 小问辅助知识点"]}], `
+    : '';
   return replaceVariables(DEFAULT_TAG_SUGGEST_TEMPLATE, {
     subject: input.subject,
     question_text: input.questionText || '（无题目文本）',
@@ -86,10 +106,13 @@ export function generateTagSuggestPrompt(input: {
       const grade = input.gradeSemester ? gradeSemesterToDisplayName(input.gradeSemester) : null;
       return grade ? `【学生年级】\n${grade}` : '';
     })(),
+    sub_questions_section: subQuestionsSection,
+    sub_tags_output: subTagsOutput,
     knowledge_source: allowCustom ? '选出现有知识点或自行命名本题考查的知识点' : '从【可选知识点】中选出这道题考查的知识点',
     allowed_tags: allowCustom
       ? (allowedTags || '（暂无，可自行命名）')
       : allowedTags,
     selection_rules: allowCustom ? FREEFORM_SELECTION_RULES : LIBRARY_SELECTION_RULES,
+    question_type_rules: buildQuestionTypeRules(QUESTION_TYPE_RULES, input.customQuestionTypes ?? [], 'zh'),
   }).trim();
 }

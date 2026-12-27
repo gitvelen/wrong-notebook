@@ -97,10 +97,13 @@ export function clipboardImageToFile(blob: Blob): File {
         : new File([blob], `clipboard-${Date.now()}.${ext}`, { type });
 }
 
+/** 单次相册/文件多选或拖拽最多排队的图片张数（超出时明确提示截断，避免静默丢失） */
+export const MAX_MULTI_UPLOAD_IMAGES = 20;
+
 interface UploadZoneProps {
     onImageSelect: (file: File) => void;  // 改为传递 File 对象
     isAnalyzing: boolean;
-    /** 一次选择多张图片时交给父组件排队处理；不传则只处理第一张 */
+    /** 一次选择多张图片时交给父组件排队处理；不传则只处理第一张并提示其余未处理 */
     onImagesSelect?: (files: File[]) => void;
 }
 
@@ -117,20 +120,44 @@ export function useUploadZone({ onImageSelect, onImagesSelect, isAnalyzing }: Up
         }
     }, []);
 
+    const dispatchSelectedFiles = useCallback(
+        (selectedFiles: File[]) => {
+            if (selectedFiles.length === 0) return;
+            if (!onImagesSelect) {
+                if (selectedFiles.length > 1) {
+                    toast.warning(
+                        t.upload.singleImageOnlyNotice.replace("{dropped}", String(selectedFiles.length - 1))
+                    );
+                }
+                onImageSelect(selectedFiles[0]);
+                return;
+            }
+            if (selectedFiles.length > MAX_MULTI_UPLOAD_IMAGES) {
+                toast.warning(
+                    t.upload.multiImageTruncated
+                        .replace("{total}", String(selectedFiles.length))
+                        .replace(/\{kept\}/g, String(MAX_MULTI_UPLOAD_IMAGES))
+                        .replace("{dropped}", String(selectedFiles.length - MAX_MULTI_UPLOAD_IMAGES))
+                );
+                onImagesSelect(selectedFiles.slice(0, MAX_MULTI_UPLOAD_IMAGES));
+                return;
+            }
+            onImagesSelect(selectedFiles);
+        },
+        [onImageSelect, onImagesSelect, t]
+    );
+
     const onDrop = useCallback(
         (acceptedFiles: File[]) => {
-            const files = acceptedFiles.slice(0, 4);
-            if (files.length === 0) return;
-            if (onImagesSelect) onImagesSelect(files);
-            else onImageSelect(files[0]);
+            dispatchSelectedFiles(acceptedFiles);
         },
-        [onImageSelect, onImagesSelect]
+        [dispatchSelectedFiles]
     );
 
     const { getRootProps, getInputProps, isDragActive } = useDropzone({
         onDrop,
         accept: IMAGE_ACCEPT,
-        maxFiles: 4,
+        multiple: Boolean(onImagesSelect),
         disabled: isAnalyzing,
     });
 
@@ -143,9 +170,7 @@ export function useUploadZone({ onImageSelect, onImagesSelect, isAnalyzing }: Up
         const files = Array.from(event.target.files ?? []);
         // 清空以便再次选择同一文件（如重拍后选同名照片）也能触发
         event.target.value = "";
-        if (files.length === 0) return;
-        if (onImagesSelect) onImagesSelect(files.slice(0, 4));
-        else if (files[0]) onImageSelect(files[0]);
+        dispatchSelectedFiles(files);
     };
     const openSource = (key: "camera" | "album" | "file") => {
         if (key === "camera" && hasCamera === false) {
@@ -218,6 +243,8 @@ export function useUploadZone({ onImageSelect, onImagesSelect, isAnalyzing }: Up
 
         setIsScreenshotting(true);
 
+        let stream: MediaStream | null = null;
+        let video: HTMLVideoElement | null = null;
         try {
             // 创建 CaptureController 来控制焦点行为
             let controller: CaptureController | undefined;
@@ -239,7 +266,7 @@ export function useUploadZone({ onImageSelect, onImagesSelect, isAnalyzing }: Up
                 displayMediaOptions.controller = controller;
             }
 
-            const stream = await navigator.mediaDevices.getDisplayMedia(displayMediaOptions);
+            stream = await navigator.mediaDevices.getDisplayMedia(displayMediaOptions);
 
             // 获取视频轨道并检查捕获类型
             const [videoTrack] = stream.getVideoTracks();
@@ -257,45 +284,43 @@ export function useUploadZone({ onImageSelect, onImagesSelect, isAnalyzing }: Up
             }
 
             // 创建视频元素
-            const video = document.createElement('video');
-            video.srcObject = stream;
-            video.muted = true;
-            video.autoplay = true;
-            video.playsInline = true;
+            const capturedVideo = document.createElement('video');
+            video = capturedVideo;
+            capturedVideo.srcObject = stream;
+            capturedVideo.muted = true;
+            capturedVideo.autoplay = true;
+            capturedVideo.playsInline = true;
 
             // 等待视频准备并播放
             await new Promise<void>((resolve, reject) => {
-                video.onloadedmetadata = () => {
-                    video.play().then(() => {
+                capturedVideo.onloadedmetadata = () => {
+                    capturedVideo.play().then(() => {
                         resolve();
                     }).catch(reject);
                 };
-                video.onerror = reject;
+                capturedVideo.onerror = reject;
             });
 
             // 等待一帧渲染（确保稳定）
             await new Promise(resolve => setTimeout(resolve, 500));
 
             // 检查视频尺寸
-            if (video.videoWidth === 0 || video.videoHeight === 0) {
-                throw new Error('视频没有有效尺寸');
+            if (capturedVideo.videoWidth === 0 || capturedVideo.videoHeight === 0) {
+                throw new Error(t.upload.screenshotInvalidSize);
             }
 
             // 创建canvas并捕获
             const canvas = document.createElement('canvas');
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
+            canvas.width = capturedVideo.videoWidth;
+            canvas.height = capturedVideo.videoHeight;
 
             const ctx = canvas.getContext('2d');
             if (!ctx) {
-                throw new Error('无法获取canvas上下文');
+                throw new Error(t.upload.screenshotNoCanvas);
             }
 
             // 绘制视频帧
-            ctx.drawImage(video, 0, 0);
-
-            // 停止屏幕共享
-            stream.getTracks().forEach(track => track.stop());
+            ctx.drawImage(capturedVideo, 0, 0);
 
             // 转换为blob并创建文件
             canvas.toBlob((blob) => {
@@ -306,7 +331,7 @@ export function useUploadZone({ onImageSelect, onImagesSelect, isAnalyzing }: Up
                     onImageSelect(file);
                     frontendLogger.info('[UploadZone]', 'Screenshot captured', undefined, { sendToBackend: false });
                 } else {
-                    toast.error('截图转换失败');
+                    toast.error(t.upload.screenshotConvertFailed);
                 }
             }, 'image/png', 1.0);
 
@@ -320,6 +345,9 @@ export function useUploadZone({ onImageSelect, onImagesSelect, isAnalyzing }: Up
                 }
             }
         } finally {
+            // 任何异常分支都要停止屏幕共享，避免系统「正在共享屏幕」指示条常驻
+            stream?.getTracks().forEach(track => track.stop());
+            if (video) video.srcObject = null;
             setIsScreenshotting(false);
         }
     };

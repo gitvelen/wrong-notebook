@@ -148,6 +148,33 @@ describe('安装程序预设的管理员（initial-admin.json）', () => {
         expect(await database.user.findUniqueOrThrow({ where: { email: 'admin@localhost' } })).toMatchObject({ password: 'keep' });
         expect(existsSync(presetFile())).toBe(false);
     });
+
+    it('预设邮箱含大写字母时统一转为小写入库，与登录查询一致', async () => {
+        writePreset({ email: 'Admin@QQ.com', name: 'Admin', passwordHash: hashSync('nas-secret', 4) });
+
+        await announceSetupLink();
+
+        const admin = await database.user.findUniqueOrThrow({ where: { email: 'admin@qq.com' } });
+        expect(admin).toMatchObject({ role: 'admin', isActive: true, name: 'Admin' });
+        expect(await compare('nas-secret', admin.password)).toBe(true);
+        expect(existsSync(presetFile())).toBe(false);
+    });
+
+    it('启动时自动修复历史版本遗留的大写邮箱账号，若小写已存在则安全跳过', async () => {
+        await database.user.create({ data: { email: 'LegacyAdmin@QQ.com', password: 'keep', role: 'admin' } });
+        await database.user.create({ data: { email: 'dup@qq.com', password: 'lower', role: 'user' } });
+        await database.user.create({ data: { email: 'Dup@QQ.com', password: 'upper', role: 'user' } });
+
+        await announceSetupLink();
+
+        expect(await database.user.findUnique({ where: { email: 'LegacyAdmin@QQ.com' } })).toBeNull();
+        expect(await database.user.findUniqueOrThrow({ where: { email: 'legacyadmin@qq.com' } })).toMatchObject({
+            password: 'keep',
+            role: 'admin',
+        });
+        expect(await database.user.findUniqueOrThrow({ where: { email: 'dup@qq.com' } })).toMatchObject({ password: 'lower' });
+        expect(await database.user.findUniqueOrThrow({ where: { email: 'Dup@QQ.com' } })).toMatchObject({ password: 'upper' });
+    });
 });
 
 describe('POST /api/initialize', () => {
@@ -233,6 +260,13 @@ describe('POST /api/initialize', () => {
 
         expect((await initialize({ ...valid(token), password: '12345' })).status).toBe(400);
         expect((await initialize({ ...valid(token), password: '123456' })).status).toBe(400);
+        expect(await database.user.count()).toBe(0);
+    });
+
+    it('拒绝超过 128 字符的密码', async () => {
+        const token = ensureSetupToken();
+
+        expect((await initialize({ ...valid(token), password: 'a'.repeat(129) })).status).toBe(400);
         expect(await database.user.count()).toBe(0);
     });
 

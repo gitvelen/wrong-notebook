@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { runSerializedTransaction } from "@/lib/db-write-queue";
 import { withUser } from "@/lib/api-handler";
 import type { AuthenticatedContext } from "@/lib/api-handler";
 import { notFound, badRequest, validationError } from "@/lib/api-errors";
@@ -76,20 +77,30 @@ async function handleDelete(
         const clear = searchParams.get("clear") === "true";
         const migrateTo = searchParams.get("migrateTo");
 
-        if (clear) {
-            await prisma.errorItem.updateMany({ where: { paperLevel: id }, data: { paperLevel: null } });
-        } else if (migrateTo) {
+        if (!clear && !migrateTo) {
+            return NextResponse.json({ error: "Group has error items", errorItemCount }, { status: 409 });
+        }
+        if (migrateTo === id) {
+            return badRequest("Cannot migrate to the group being deleted");
+        }
+        if (migrateTo) {
             const target = await prisma.paperGroup.findFirst({
                 where: { id: migrateTo, userId: user.id, isActive: true },
             });
             if (!target) return badRequest("Invalid migrateTo group");
-            await prisma.errorItem.updateMany({ where: { paperLevel: id }, data: { paperLevel: migrateTo } });
-        } else {
-            return NextResponse.json({ error: "Group has error items", errorItemCount }, { status: 409 });
         }
-    }
 
-    await prisma.paperGroup.delete({ where: { id } });
+        // 迁移（或清空）与删除同一事务提交：任一失败都不会留下指向已删除分组的题目
+        await runSerializedTransaction(async (tx) => {
+            await tx.errorItem.updateMany({
+                where: { paperLevel: id, userId: user.id },
+                data: { paperLevel: clear ? null : migrateTo },
+            });
+            await tx.paperGroup.delete({ where: { id } });
+        });
+    } else {
+        await prisma.paperGroup.delete({ where: { id } });
+    }
     logger.info({ groupId: id, userId: user.id }, 'Paper group deleted');
 
     return NextResponse.json({ ok: true });

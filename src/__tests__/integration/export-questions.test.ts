@@ -152,6 +152,43 @@ describe('POST /api/error-items/export-questions', () => {
         expect(data.questions[0].images).toBeUndefined();
     });
 
+    it('includeFigures 默认关闭，不导出题目配图', async () => {
+        const response = await exportQuestions({ ids: ['item-1'] });
+        const data = await response.json();
+        expect(data.questions[0].figureSvg).toBeUndefined();
+        expect(data.questions[0].figureImage).toBeUndefined();
+        expect(data.questions[0].figureSource).toBeUndefined();
+    });
+
+    it('includeFigures=true 时导出题目配图，仍不含拍照原图', async () => {
+        const response = await exportQuestions({ ids: ['item-1'], includeFigures: true });
+        const data = await response.json();
+        expect(data.questions[0].figureSvg).toBe('<svg/>');
+        expect(data.questions[0].figureSource).toBe('svg');
+        expect(data.questions[0].images).toBeUndefined();
+    });
+
+    it('figureSource=image 时导出裁剪配图，figureSource=upload 时按图片导出', async () => {
+        await database.errorItem.update({
+            where: { id: 'item-1' },
+            data: {
+                figureImage: TINY_PNG_DATA_URL,
+                figureUploadImage: TINY_PNG_DATA_URL,
+                figureSource: 'image',
+            },
+        });
+        const cropped = await (await exportQuestions({ ids: ['item-1'], includeFigures: true })).json();
+        expect(cropped.questions[0].figureImage).toBe(TINY_PNG_DATA_URL);
+        expect(cropped.questions[0].figureSource).toBe('image');
+        expect(cropped.questions[0].figureSvg).toBeUndefined();
+
+        await database.errorItem.update({ where: { id: 'item-1' }, data: { figureSource: 'upload' } });
+        const uploaded = await (await exportQuestions({ ids: ['item-1'], includeFigures: true })).json();
+        expect(uploaded.questions[0].figureImage).toBe(TINY_PNG_DATA_URL);
+        expect(uploaded.questions[0].figureSource).toBe('image');
+        expect(uploaded.questions[0].images).toBeUndefined();
+    });
+
     it('返回 Content-Type 和 Content-Disposition 头', async () => {
         const response = await exportQuestions({ ids: ['item-1'] });
         expect(response.headers.get('Content-Type')).toContain('application/json');
@@ -168,6 +205,31 @@ describe('POST /api/error-items/export-questions', () => {
         expect(parsed.questions).toHaveLength(2);
         expect(parsed.questions[0].text).toBe('题目一');
         expect(parsed.questions[1].text).toBe('题目二');
+    });
+
+    it('超过单批上限时按 100 分批读取，千级导出不一次性加载全部字段', async () => {
+        const ids = Array.from({ length: 150 }, (_, index) => `bulk-${index}`);
+        await database.errorItem.createMany({
+            data: ids.map((id, index) => ({
+                id,
+                userId: 'user-1',
+                subjectId: 'math',
+                originalImageUrl: `data:image/png;base64,${index}`,
+                questionText: `批量题目 ${index}`,
+            })),
+        });
+        const spy = vi.spyOn(database.errorItem, 'findMany');
+
+        const response = await exportQuestions({ ids });
+        const data = await response.json();
+
+        expect(response.status).toBe(200);
+        expect(data.questions).toHaveLength(150);
+        expect(data.questions.map((question: { text: string }) => question.text)).toEqual(
+            ids.map((_, index) => `批量题目 ${index}`),
+        );
+        expect(spy).toHaveBeenCalledTimes(2);
+        spy.mockRestore();
     });
 
     it('所有 id 都不属于当前用户时返回空 questions 数组', async () => {

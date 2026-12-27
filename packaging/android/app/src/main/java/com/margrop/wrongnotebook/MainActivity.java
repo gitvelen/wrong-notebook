@@ -5,18 +5,22 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Message;
 import android.print.PrintAttributes;
 import android.print.PrintManager;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.view.View;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.SslErrorHandler;
@@ -61,6 +65,8 @@ public class MainActivity extends Activity {
     private static final String BRIDGE_NAME = "WrongNotebookAndroid";
     private static final String KEY_SAVE_NAME = "pendingSaveName";
     private static final String KEY_SAVE_MIME = "pendingSaveMime";
+    /** 单次保存累计写入上限；导出文件含图片与语音，但不应无限占用临时目录 */
+    private static final long MAX_SAVE_BYTES = 256L * 1024 * 1024;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     /** 本次运行中用户已确认信任的证书（主机 + 证书信息） */
@@ -89,6 +95,12 @@ public class MainActivity extends Activity {
     private boolean pendingSaveFailed;
     /** 页面已完成加载并注入 Bridge，可以回调保存结果 */
     private boolean pageReady;
+    /** 当前主帧页面是否与 serverUrl 同源；在 UI 线程随导航更新，Bridge 后台线程读取 */
+    private volatile boolean trustedPage;
+    /** Android 13+ 预测性返回回调；旧系统仍走 onBackPressed */
+    private OnBackInvokedCallback backCallback;
+    /** 本次保存已写入 pending.tmp 的字节数 */
+    private long pendingSaveBytes;
     /** 保存结果先缓存，页面重新加载时在 onPageFinished 补发 */
     private String[] pendingSaveResult;
 
@@ -123,6 +135,9 @@ public class MainActivity extends Activity {
             }
         }
 
+        // 低内存回收或相机异常退出后，cache/camera 里的临时照片不再有用，启动时清理
+        executor.execute(this::cleanCameraCache);
+
         findViewById(R.id.retry).setOnClickListener(v -> {
             errorView.setVisibility(View.GONE);
             if (BuildConfig.STANDALONE) {
@@ -131,6 +146,7 @@ public class MainActivity extends Activity {
                 webView.reload();
             }
         });
+        findViewById(R.id.copy_log).setOnClickListener(v -> copyErrorLog());
         View changeServer = findViewById(R.id.change_server);
         if (BuildConfig.STANDALONE) {
             errorTitle.setText(R.string.error_local_title);
@@ -140,6 +156,7 @@ public class MainActivity extends Activity {
         }
 
         configureWebView();
+        configureBackNavigation();
         boolean restored = savedInstanceState != null && webView.restoreState(savedInstanceState) != null;
         if (BuildConfig.STANDALONE) {
             startLocalServer(!restored);
@@ -172,10 +189,23 @@ public class MainActivity extends Activity {
                 if (error != null) {
                     showError(error);
                 } else if (load) {
-                    webView.loadUrl(LocalServer.startUrl(this));
+                    // 后台被回收后服务端重启：停留在当前业务路由，避免跳回首页丢掉录入/作答页面
+                    if (shouldReloadCurrentPage()) {
+                        webView.reload();
+                    } else {
+                        webView.loadUrl(LocalServer.startUrl(this));
+                    }
                 }
             });
         });
+    }
+
+    /** 当前页面是否仍是本服务的业务页（非空白、非错误页），重启服务端后可原地刷新 */
+    private boolean shouldReloadCurrentPage() {
+        String current = webView.getUrl();
+        return errorView.getVisibility() != View.VISIBLE
+                && current != null
+                && ServerConfig.isSameOrigin(Uri.parse(current), serverUrl);
     }
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
@@ -184,6 +214,10 @@ public class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        // window.open(url, '_blank') 默认被 WebView 静默丢弃；开启多窗口后由 ChromeClient 接管外链
+        settings.setSupportMultipleWindows(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
         // 网页可据此识别安卓客户端，显示「更换服务器」等入口
         settings.setUserAgentString(settings.getUserAgentString()
                 + " WrongNotebookAndroid/" + BuildConfig.VERSION_NAME + " (" + BuildConfig.DEVICE_TYPE + ")");
@@ -233,27 +267,88 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         closePendingSaveStream();
         executor.shutdown();
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+        }
         if (webView != null) webView.destroy();
         super.onDestroy();
+    }
+
+    /**
+     * Android 13+ 的预测性返回手势通过 OnBackInvokedCallback 分发；注册后系统不再调用 onBackPressed，
+     * 旧系统（API 32 及以下）仍走 onBackPressed。
+     */
+    private void configureBackNavigation() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCallback = this::handleBack;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
+        }
+    }
+
+    /** WebView 有历史且不在报错页时后退，否则退出应用 */
+    private void handleBack() {
+        if (webView != null && errorView.getVisibility() != View.VISIBLE && webView.canGoBack()) {
+            webView.goBack();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            finish();
+        } else {
+            super.onBackPressed();
+        }
     }
 
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (webView != null && errorView.getVisibility() != View.VISIBLE && webView.canGoBack()) {
-            webView.goBack();
-            return;
-        }
-        super.onBackPressed();
+        handleBack();
     }
 
     private void openSetup() {
         startActivity(new Intent(this, SetupActivity.class));
     }
 
+    /** 交给系统浏览器前只放行 http/https/mailto，拦截 intent://、file://、content:// 等协议 */
+    private static boolean isSafeExternalScheme(Uri uri) {
+        String scheme = uri == null ? null : uri.getScheme();
+        return scheme != null
+                && (scheme.equalsIgnoreCase("http")
+                || scheme.equalsIgnoreCase("https")
+                || scheme.equalsIgnoreCase("mailto"));
+    }
+
     private void openExternal(Uri uri) {
+        if (!isSafeExternalScheme(uri)) return;
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, uri));
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, R.string.no_app_for_action, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void shareContent(String title, String text, String url) {
+        String safeTitle = title == null ? "" : title.trim();
+        String safeText = text == null ? "" : text.trim();
+        String safeUrl = url == null ? "" : url.trim();
+
+        StringBuilder body = new StringBuilder();
+        if (!safeText.isEmpty()) body.append(safeText);
+        if (!safeUrl.isEmpty() && !safeText.contains(safeUrl)) {
+            if (body.length() > 0) body.append("\n");
+            body.append(safeUrl);
+        }
+        String shareText = body.length() > 0 ? body.toString() : safeTitle;
+        if (shareText.isEmpty()) return;
+
+        Intent sendIntent = new Intent(Intent.ACTION_SEND);
+        sendIntent.setType("text/plain");
+        if (!safeTitle.isEmpty()) sendIntent.putExtra(Intent.EXTRA_SUBJECT, safeTitle);
+        sendIntent.putExtra(Intent.EXTRA_TEXT, shareText);
+
+        CharSequence chooserTitle = safeTitle.isEmpty() ? getString(R.string.share_title) : safeTitle;
+        try {
+            startActivity(Intent.createChooser(sendIntent, chooserTitle));
         } catch (ActivityNotFoundException e) {
             Toast.makeText(this, R.string.no_app_for_action, Toast.LENGTH_SHORT).show();
         }
@@ -263,6 +358,13 @@ public class MainActivity extends Activity {
         errorMessage.setText(BuildConfig.STANDALONE ? description : serverUrl + "\n" + description);
         errorView.setVisibility(View.VISIBLE);
         progress.setVisibility(View.GONE);
+    }
+
+    /** 报错页日志可长按选择；另提供一键复制，方便反馈启动失败 */
+    private void copyErrorLog() {
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        clipboard.setPrimaryClip(ClipData.newPlainText(getString(R.string.error_title), errorMessage.getText()));
+        Toast.makeText(this, R.string.error_log_copied, Toast.LENGTH_SHORT).show();
     }
 
     private String readAsset(String name) {
@@ -299,6 +401,7 @@ public class MainActivity extends Activity {
         pendingSaveName = fileName;
         pendingSaveMime = mimeType;
         pendingSaveFailed = false;
+        pendingSaveBytes = 0;
 
         File dir = getFilesDir();
         File exports = new File(dir, "exports");
@@ -320,9 +423,15 @@ public class MainActivity extends Activity {
     private synchronized void appendSaveChunk(String base64) {
         if (pendingSaveFailed || pendingSaveStream == null) return;
         try {
-            pendingSaveStream.write(Base64.decode(base64, Base64.DEFAULT));
+            byte[] data = Base64.decode(base64, Base64.DEFAULT);
+            if (pendingSaveBytes + data.length > MAX_SAVE_BYTES) {
+                failSaveTransfer();
+                return;
+            }
+            pendingSaveStream.write(data);
+            pendingSaveBytes += data.length;
         } catch (IllegalArgumentException | IOException e) {
-            pendingSaveFailed = true;
+            failSaveTransfer();
         }
     }
 
@@ -353,6 +462,17 @@ public class MainActivity extends Activity {
             // 关闭失败时保留已写入的内容，后续复制仍可读取
         }
         pendingSaveStream = null;
+    }
+
+    /** 写入异常或超出上限时立即关闭并删除半成品，避免继续追加 */
+    private synchronized void failSaveTransfer() {
+        pendingSaveFailed = true;
+        closePendingSaveStream();
+        File file = pendingSaveFile;
+        if (file != null) {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+        }
     }
 
     private void startSave(File file, String fileName, String mimeType, boolean failed) {
@@ -454,14 +574,20 @@ public class MainActivity extends Activity {
 
     // ---------- 选择图片 / 拍照上传 ----------
 
-    private Intent createCameraIntent() {
+    /** 删除 cache/camera 下的残留照片；在后台线程调用 */
+    private void cleanCameraCache() {
         File dir = new File(getCacheDir(), "camera");
-        if (!dir.isDirectory() && !dir.mkdirs()) return null;
         File[] old = dir.listFiles();
         if (old != null) {
             for (File file : old) //noinspection ResultOfMethodCallIgnored
                 file.delete();
         }
+    }
+
+    private Intent createCameraIntent() {
+        File dir = new File(getCacheDir(), "camera");
+        if (!dir.isDirectory() && !dir.mkdirs()) return null;
+        cleanCameraCache();
         cameraFile = new File(dir, "photo-" + System.currentTimeMillis() + ".jpg");
         cameraUri = FileProvider.getUriForFile(this, getPackageName() + ".files", cameraFile);
         Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
@@ -567,8 +693,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode == REQUEST_FILE_CHOOSER) {
-            if (fileCallback != null) fileCallback.onReceiveValue(parseChooserResult(resultCode, data));
+            Uri[] uris = parseChooserResult(resultCode, data);
+            if (fileCallback != null) fileCallback.onReceiveValue(uris);
             fileCallback = null;
+            // 本次拍照结果已消费，清空状态，避免下一次选图误用上次的临时照片
+            cameraFile = null;
+            cameraUri = null;
             return;
         }
         if (requestCode == REQUEST_SAVE_FILE) {
@@ -604,11 +734,13 @@ public class MainActivity extends Activity {
         @Override
         public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
             pageReady = false;
+            trustedPage = false;
             errorView.setVisibility(View.GONE);
         }
 
         @Override
         public void onPageFinished(WebView view, String url) {
+            trustedPage = url != null && ServerConfig.isSameOrigin(Uri.parse(url), serverUrl);
             view.evaluateJavascript(bridgeScript, null);
             pageReady = true;
             CookieManager.getInstance().flush();
@@ -672,13 +804,40 @@ public class MainActivity extends Activity {
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
             return openFileChooser(callback, params);
         }
+
+        /** window.open 新窗口：外链交给系统浏览器，同源页面在主 WebView 打开 */
+        @Override
+        public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+            if (resultMsg == null) return false;
+            WebView popup = new WebView(MainActivity.this);
+            WebSettings popupSettings = popup.getSettings();
+            popupSettings.setAllowFileAccess(false);
+            popupSettings.setAllowContentAccess(false);
+            popup.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView popupView, WebResourceRequest request) {
+                    Uri url = request.getUrl();
+                    if (ServerConfig.isSameOrigin(url, serverUrl)) {
+                        view.loadUrl(url.toString());
+                        popupView.destroy();
+                        return true;
+                    }
+                    openExternal(url);
+                    popupView.destroy();
+                    return true;
+                }
+            });
+            WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+            transport.setWebView(popup);
+            resultMsg.sendToTarget();
+            return true;
+        }
     }
 
     /** 暴露给网页的接口，网页通过 window.WrongNotebookAndroid 调用 */
-    /** 当前页面是否来自错题本服务器；Bridge 只为它执行操作，避免其他来源的页面调用 */
+    /** 当前页面是否来自错题本服务器；由 UI 线程在页面导航时更新，Bridge 后台线程直接读取 */
     private boolean isTrustedPage() {
-        String url = webView == null ? null : webView.getUrl();
-        return url != null && ServerConfig.isSameOrigin(Uri.parse(url), serverUrl);
+        return trustedPage;
     }
 
     /** 在主线程上、确认页面来源后执行 Bridge 请求 */
@@ -699,29 +858,45 @@ public class MainActivity extends Activity {
             runForTrustedPage(MainActivity.this::printPage);
         }
 
+        /** 网页拉取下载内容失败时提示用户，避免导出/下载静默失败 */
+        @JavascriptInterface
+        public void notifyDownloadFailed() {
+            runForTrustedPage(() -> Toast.makeText(
+                    MainActivity.this, R.string.download_failed, Toast.LENGTH_SHORT).show());
+        }
+
+        @JavascriptInterface
+        public void share(String title, String text, String url) {
+            runForTrustedPage(() -> shareContent(title, text, url));
+        }
+
         @JavascriptInterface
         public void beginSaveFile(String fileName, String mimeType) {
+            if (!trustedPage) return;
             beginSaveTransfer(fileName, mimeType);
         }
 
         @JavascriptInterface
         public void appendSaveFileChunk(String base64) {
+            if (!trustedPage) return;
             appendSaveChunk(base64);
         }
 
         @JavascriptInterface
         public void endSaveFile() {
+            if (!trustedPage) return;
             finishSaveTransfer();
         }
 
         @JavascriptInterface
         public void abortSaveFile() {
+            if (!trustedPage) return;
             abortSaveTransfer();
         }
 
         @JavascriptInterface
         public String getServerUrl() {
-            return serverUrl;
+            return trustedPage ? serverUrl : "";
         }
 
         @JavascriptInterface

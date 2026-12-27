@@ -36,8 +36,10 @@ const options = {
 };
 
 const port = parseInt(process.env.PORT || '3000', 10);
+// 非 root 运行时无法绑定 443 特权端口，默认使用 8443，由 compose 映射到宿主 443
+const httpsPort = parseInt(process.env.HTTPS_PORT || '8443', 10);
 
-console.log(`[HTTPS] 启动 HTTPS 代理，端口 443 -> HTTP ${port}`);
+console.log(`[HTTPS] 启动 HTTPS 代理，端口 ${httpsPort} -> HTTP ${port}`);
 console.log(`[HTTPS] 代理超时设置: ${PROXY_TIMEOUT / 1000} 秒`);
 
 const httpsServer = https.createServer(options, (req, res) => {
@@ -50,6 +52,11 @@ const httpsServer = https.createServer(options, (req, res) => {
             ...req.headers,
             // 确保 Host 头正确
             host: req.headers.host || `127.0.0.1:${port}`,
+            // 下游按 HTTPS 处理 Secure Cookie、回调地址与来源 IP
+            'x-forwarded-proto': 'https',
+            'x-forwarded-for': req.headers['x-forwarded-for']
+                ? `${req.headers['x-forwarded-for']}, ${req.socket.remoteAddress}`
+                : req.socket.remoteAddress,
         },
         // 设置代理请求超时
         timeout: PROXY_TIMEOUT,
@@ -84,13 +91,10 @@ const httpsServer = https.createServer(options, (req, res) => {
         }
     });
 
-    // 客户端在响应完成前断开连接时，终止代理请求。
-    // 注意监听 res 而不是 req：Node 16+ 中 IncomingMessage 的 close 在请求流结束时就触发
-    // （GET 请求 header 到达即结束），监听 req 会把尚未完成的代理请求立刻销毁，所有请求 502。
+    // 客户端断开连接时终止代理请求；Node 16+ 在请求体读完后也会触发 req close，
+    // 因此监听 res close 并只在响应尚未写完时销毁，避免正常请求被误判为 502
     res.on('close', () => {
-        if (!res.writableEnded) {
-            proxyReq.destroy();
-        }
+        if (!res.writableEnded) proxyReq.destroy();
     });
 
     // 将请求体转发到代理
@@ -101,8 +105,6 @@ const httpsServer = https.createServer(options, (req, res) => {
 httpsServer.timeout = PROXY_TIMEOUT;
 httpsServer.keepAliveTimeout = 65000; // 65 秒 Keep-Alive
 httpsServer.headersTimeout = 66000;   // 略大于 keepAliveTimeout
-
-const httpsPort = parseInt(process.env.HTTPS_PORT || '443', 10);
 
 httpsServer.listen(httpsPort, '0.0.0.0', () => {
     console.log(`[HTTPS] HTTPS 服务器已启动，监听端口 ${httpsPort}`);

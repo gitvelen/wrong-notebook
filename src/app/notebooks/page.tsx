@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useCallback, useState } from "react";
+import { useApiQuery } from "@/lib/hooks/use-api-query";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -9,9 +10,10 @@ import { PageLoading } from "@/components/ui/page-loading";
 import { ShortIdLocator } from "@/components/short-id-locator";
 import { BookOpen, Plus } from "lucide-react";
 import { NotebookCard } from "@/components/notebook-card";
+import { NotebookInvitations } from "@/components/notebook-invitations";
 import { CreateNotebookDialog, type CreateNotebookInput } from "@/components/create-notebook-dialog";
 
-import { Notebook } from "@/types/api";
+import { Notebook, NotebookInvitation } from "@/types/api";
 import { apiClient } from "@/lib/api-client";
 
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -24,25 +26,25 @@ export default function NotebooksPage() {
     const router = useRouter();
     const { t } = useLanguage(); // Use hook
     usePageTitle(t.notebooks.title);
-    const [notebooks, setNotebooks] = useState<Notebook[]>([]);
-    const [loading, setLoading] = useState(true);
     const [dialogOpen, setDialogOpen] = useState(false);
+    const {
+        data: notebooksData,
+        isLoading: notebooksLoading,
+        refetch: refetchNotebooks,
+    } = useApiQuery<Notebook[]>("/api/notebooks", { staleTime: 0 });
+    const {
+        data: invitationsData,
+        isLoading: invitationsLoading,
+        refetch: refetchInvitations,
+    } = useApiQuery<{ invitations: NotebookInvitation[] }>("/api/notebooks/invitations", { staleTime: 0 });
+
+    const notebooks = notebooksData ?? [];
+    const invitations = invitationsData?.invitations ?? [];
+    const loading = notebooksLoading || invitationsLoading;
 
     const fetchNotebooks = useCallback(async () => {
-        try {
-            const data = await apiClient.get<Notebook[]>("/api/notebooks");
-            setNotebooks(data);
-        } catch (error) {
-            frontendLogger.error('[Notebooks]', 'Failed to fetch notebooks', { error });
-        } finally {
-            setLoading(false);
-        }
-    }, []);
-
-    useEffect(() => {
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- 数据请求：进入页面或条件变化时加载，请求前后更新加载状态和结果
-        fetchNotebooks();
-    }, [fetchNotebooks]);
+        await Promise.all([refetchNotebooks(), refetchInvitations()]);
+    }, [refetchInvitations, refetchNotebooks]);
 
     const handleCreate = async (input: CreateNotebookInput) => {
         try {
@@ -52,6 +54,16 @@ export default function NotebooksPage() {
             frontendLogger.error('[Notebooks]', 'Failed to create notebook', { error });
             const message = getApiErrorMessage(error) || t.notebooks?.createError || "Failed to create";
             toast.error(message);
+        }
+    };
+
+    const handleInvitation = async (shareId: string, action: "accept" | "decline") => {
+        try {
+            await apiClient.post("/api/notebooks/invitations", { shareId, action });
+            toast.success(action === "accept" ? t.notebooks.sharing.accepted : t.notebooks.sharing.declined);
+            await fetchNotebooks();
+        } catch (error) {
+            toast.error(getApiErrorMessage(error) || t.notebooks.sharing.respondFailed);
         }
     };
 
@@ -79,6 +91,8 @@ export default function NotebooksPage() {
 
                 <ShortIdLocator />
 
+                <NotebookInvitations invitations={invitations} onRespond={handleInvitation} />
+
                 {notebooks.length === 0 ? (
                     <EmptyState
                         icon={BookOpen}
@@ -99,8 +113,15 @@ export default function NotebooksPage() {
                                 stage={notebook.stage}
                                 subjectKey={notebook.subjectKey}
                                 errorCount={notebook._count?.errorItems || 0}
+                                dueReviewCount={notebook.dueReviewCount ?? 0}
+                                dueLabel={t.notebooks.dueBadge}
+                                onDueClick={() => router.push(`/notebooks/${notebook.id}/study?mode=review`)}
                                 onClick={() => handleNotebookClick(notebook.id)}
                                 itemLabel={t.notebooks.cardItems}
+                                roleLabel={notebook.role && notebook.role !== "owner"
+                                    ? (notebook.role === "edit" ? t.notebooks.sharing.editable : t.notebooks.sharing.readOnly)
+                                    : undefined}
+                                ownerName={notebook.role && notebook.role !== "owner" ? notebook.ownerName : null}
                             />
                         ))}
                     </div>

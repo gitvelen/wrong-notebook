@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Loader2, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,7 @@ import { apiClient } from "@/lib/api-client";
 import { getApiErrorMessage } from "@/lib/error-message";
 import { confirmDialog, toast } from "@/lib/feedback";
 import { frontendLogger } from "@/lib/frontend-logger";
+import { formatNotebookDisplayName } from "@/lib/notebook-display";
 import type { Notebook, PracticeQuestionListResponse, PracticeQuestionSummary } from "@/types/api";
 const PAGE_SIZE = 20;
 const DIFFICULTIES = ["easy", "medium", "hard", "harder"] as const;
@@ -21,7 +22,12 @@ const DIFFICULTIES = ["easy", "medium", "hard", "harder"] as const;
 type Status = "all" | "attempted" | "unattempted";
 
 /** 智能练习独立入口：按错题本、知识点、难度与作答状态浏览已生成的变式题 */
-export function PracticeHistory() {
+interface PracticeHistoryProps {
+    /** 指定时锁定当前错题本，隐藏错题本筛选下拉框 */
+    fixedNotebookId?: string;
+}
+
+export function PracticeHistory({ fixedNotebookId }: PracticeHistoryProps = {}) {
     const { t } = useLanguage();
     const [notebooks, setNotebooks] = useState<Notebook[]>([]);
     const [items, setItems] = useState<PracticeQuestionSummary[]>([]);
@@ -31,40 +37,56 @@ export function PracticeHistory() {
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const [notebookId, setNotebookId] = useState("");
+    const [notebookId, setNotebookId] = useState(fixedNotebookId ?? "");
+    const effectiveNotebookId = fixedNotebookId ?? notebookId;
     const [tag, setTag] = useState("");
     const [difficulty, setDifficulty] = useState("");
     const [status, setStatus] = useState<Status>("all");
     const [busyId, setBusyId] = useState<string | null>(null);
 
+    // 筛选变化或连点「加载更多」时只保留最新一次请求的结果
+    const fetchSeq = useRef(0);
+
     const fetchPage = useCallback(async (targetPage: number, append = false) => {
-        if (targetPage === 1) setLoading(true);
+        const seq = ++fetchSeq.current;
+        if (targetPage === 1) {
+            setLoading(true);
+            setLoadingMore(false);
+        } else {
+            // 下一页加载期间禁用按钮，避免并发请求把相同题目追加两遍
+            setLoadingMore(true);
+        }
         setError(null);
         try {
             const params = new URLSearchParams({ page: String(targetPage), pageSize: String(PAGE_SIZE) });
-            if (notebookId) params.set("notebookId", notebookId);
+            if (effectiveNotebookId) params.set("notebookId", effectiveNotebookId);
             if (tag.trim()) params.set("tag", tag.trim());
             if (difficulty) params.set("difficulty", difficulty);
             if (status !== "all") params.set("status", status);
             const data = await apiClient.get<PracticeQuestionListResponse>(`/api/practice/questions?${params.toString()}`);
+            if (seq !== fetchSeq.current) return;
             setItems((current) => append ? [...current, ...data.items] : data.items);
             setTotal(data.total);
             setHasMore(data.hasMore);
             setPage(data.page);
         } catch (err) {
+            if (seq !== fetchSeq.current) return;
             frontendLogger.error('[PracticeHistory]', 'Failed to load practice questions', { error: err });
             setError(t.practice.history?.loadFailed || "Failed to load");
         } finally {
-            setLoading(false);
-            setLoadingMore(false);
+            if (seq === fetchSeq.current) {
+                setLoading(false);
+                setLoadingMore(false);
+            }
         }
-    }, [difficulty, notebookId, status, tag, t.practice.history?.loadFailed]);
+    }, [difficulty, effectiveNotebookId, status, tag, t.practice.history?.loadFailed]);
 
     useEffect(() => {
+        if (fixedNotebookId) return;
         apiClient.get<Notebook[]>("/api/notebooks")
             .then(setNotebooks)
             .catch((err) => frontendLogger.error('[PracticeHistory]', 'Failed to load notebooks', { error: err }));
-    }, []);
+    }, [fixedNotebookId]);
 
     useEffect(() => {
         // eslint-disable-next-line react-hooks/set-state-in-effect -- 数据请求：筛选条件变化时重新读取第一页
@@ -94,6 +116,7 @@ export function PracticeHistory() {
     return (
         <section className="space-y-4">
             <div className="flex flex-wrap items-end gap-2">
+                {!fixedNotebookId && (
                 <label className="space-y-1 text-sm">
                     <span className="font-medium">{t.practice.history?.notebook || "Notebook"}</span>
                     <Select value={notebookId || "all"} onValueChange={(value) => setNotebookId(value === "all" ? "" : value)}>
@@ -101,11 +124,14 @@ export function PracticeHistory() {
                         <SelectContent>
                             <SelectItem value="all">{t.practice.history?.allNotebooks || "All notebooks"}</SelectItem>
                             {notebooks.map((notebook) => (
-                                <SelectItem key={notebook.id} value={notebook.id}>{notebook.name}</SelectItem>
+                                <SelectItem key={notebook.id} value={notebook.id}>
+                                    {formatNotebookDisplayName(notebook)}
+                                </SelectItem>
                             ))}
                         </SelectContent>
                     </Select>
                 </label>
+                )}
                 <label className="min-w-40 flex-1 space-y-1 text-sm">
                     <span className="font-medium">{t.practice.history?.tag || "Knowledge point"}</span>
                     <Input
@@ -155,12 +181,12 @@ export function PracticeHistory() {
             ) : (
                 <div className="grid gap-3 md:grid-cols-2">
                     {items.map((item) => (
-                        <div key={item.id} className="relative">
-                            <Link href={`/practice?questionId=${item.id}`}>
-                                <Card className="h-full rounded-2xl transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md">
-                                    <CardContent className="space-y-2 pb-9 pt-4">
+                        <div key={item.id} className="relative h-full">
+                            <Link href={`/practice?questionId=${item.id}`} className="block h-full">
+                                <Card className="flex h-full flex-col rounded-2xl transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md">
+                                    <CardContent className="flex flex-1 flex-col space-y-2 pb-9 pt-4">
                                         <div className="flex items-start justify-between gap-2">
-                                            <span className="line-clamp-2 font-medium">{item.questionText}</span>
+                                            <span className="min-h-[3rem] line-clamp-2 font-medium">{item.questionText}</span>
                                             <span className="shrink-0 text-xs text-muted-foreground">
                                                 {item.errorItem?.seqNo ? `#${item.errorItem.seqNo}` : item.errorItem?.shortId ?? ""}
                                             </span>

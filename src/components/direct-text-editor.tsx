@@ -139,7 +139,7 @@ export function DirectTextEditor({ onSubmit, defaultNotebookId, defaultNotebookN
 
     return (
         <Card className="rounded-2xl">
-            <CardContent className="p-6 space-y-5">
+            <CardContent className="p-4 sm:p-6 space-y-5">
                 {/* Header */}
                 <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-muted-foreground">
@@ -176,7 +176,7 @@ export function DirectTextEditor({ onSubmit, defaultNotebookId, defaultNotebookN
                             value={gradeSemester}
                             onChange={(e) => setGradeSemester(e.target.value)}
                             placeholder={t.directEntry.gradeSemesterPlaceholder}
-                            className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                            className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-base md:text-sm"
                         />
                     </div>
                     <div className="space-y-2">
@@ -227,7 +227,7 @@ export function DirectTextEditor({ onSubmit, defaultNotebookId, defaultNotebookN
                                 onChange={(e) => field.setter(e.target.value)}
                                 onKeyDown={handleKeyDown}
                                 placeholder={field.placeholder}
-                                className={`${field.minHeight} font-mono text-sm resize-y`}
+                                className={`${field.minHeight} font-mono text-base md:text-sm resize-y`}
                                 disabled={isSaving}
                             />
                             {field.key === "question" && (
@@ -250,7 +250,7 @@ export function DirectTextEditor({ onSubmit, defaultNotebookId, defaultNotebookN
                         value={mistakeStatus}
                         onValueChange={(val) => setMistakeStatus(val as MistakeStatus)}
                     >
-                        <SelectTrigger className="w-[200px]">
+                        <SelectTrigger className="w-full sm:w-[200px]">
                             <SelectValue />
                         </SelectTrigger>
                         <SelectContent>

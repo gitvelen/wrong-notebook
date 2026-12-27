@@ -2,9 +2,11 @@
 
 import { useEffect } from "react";
 import { LanguageProvider } from "@/contexts/LanguageContext";
+import { AdminViewAsProvider } from "@/contexts/AdminViewAsContext";
 import { SessionProvider } from "next-auth/react";
 import { ThemeProvider } from "@/contexts/ThemeContext";
-import { MobileNavProvider } from "@/contexts/MobileNavContext";
+import { MobileHeaderProvider } from "@/contexts/MobileHeaderContext";
+import { NavigationPreferencesProvider } from "@/contexts/NavigationPreferencesContext";
 import { QuestionNumberingProvider } from "@/contexts/QuestionNumberingContext";
 import { TimeZoneProvider } from "@/contexts/TimeZoneContext";
 import { AiConsentDialog } from "@/components/ai-consent-dialog";
@@ -23,20 +25,24 @@ export function Providers({ children, timeZone, questionNumbering }: { children:
     return (
         <SessionProvider>
             <ThemeProvider>
-                <MobileNavProvider>
+                <NavigationPreferencesProvider>
                     <LanguageProvider>
                         <TimeZoneProvider initialTimeZone={timeZone}>
                             <QuestionNumberingProvider initialNumbering={questionNumbering}>
-                                <OutdatedBrowserNotice />
-                                <AppShell>{children}</AppShell>
-                                <BackgroundTasksButton />
-                                <AiConsentDialog />
-                                <FeedbackHost />
-                                <ServiceWorkerRegister />
+                                <AdminViewAsProvider>
+                                    <MobileHeaderProvider>
+                                        <OutdatedBrowserNotice />
+                                        <AppShell>{children}</AppShell>
+                                    <BackgroundTasksButton />
+                                    <AiConsentDialog />
+                                    <FeedbackHost />
+                                        <ServiceWorkerRegister />
+                                    </MobileHeaderProvider>
+                                </AdminViewAsProvider>
                             </QuestionNumberingProvider>
                         </TimeZoneProvider>
                     </LanguageProvider>
-                </MobileNavProvider>
+                </NavigationPreferencesProvider>
             </ThemeProvider>
         </SessionProvider>
     );

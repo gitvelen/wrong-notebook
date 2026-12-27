@@ -1,3 +1,4 @@
+import { enterSelectMode } from './support/flows';
 /**
  * E6：错题列表多选导出 JSON / Excel / Word。
  * 数据源：scenario.db 直接创建 3 道错题（含答案、解析、题型，其中 1 道 originalImageUrl 为 PNG data URL）。
@@ -33,7 +34,7 @@ async function seedThreeItems(scenario: Scenario) {
 
 /** 进入错题本详情页的多选模式，按题干勾选指定错题，返回勾选顺序的 id 数组 */
 async function enterSelectModeAndPick(page: Page, questionTexts: string[]): Promise<string[]> {
-    await page.getByRole('button', { name: '多选', exact: true }).click();
+    await enterSelectMode(page);
     const picked: string[] = [];
     for (const text of questionTexts) {
         const card = page.locator('a', { hasText: text }).locator('..');
@@ -91,7 +92,7 @@ test('[E2E-F6-1] 多选 3 题导出 JSON：不勾/勾选「包含原图」均正
 
     // 第二次导出：勾选「包含原图」（仅第 2 题 A 有 data URL 原图）
     const dialog2 = await openExportDialogPickFormat(page, 'JSON');
-    await dialog2.getByLabel('包含原图（文件会变大）').check();
+    await dialog2.getByLabel('包含拍照原图（整题照片，文件会变大）').check();
     const second = await captureDownload(page, () => dialog2.getByRole('button', { name: '导出', exact: true }).click());
     const file2 = JSON.parse(second.buffer.toString('utf8')) as { questions: Array<{ text: string; images?: Array<{ dataUrl: string }> }> };
     expect(file2.questions).toHaveLength(3);
@@ -165,7 +166,7 @@ test('[E2E-F6-3] 多选 3 题导出 Word：默认不含答案；勾选「包含�
     // 第二次：勾选「包含答案与解析」和「包含原图」
     const dialog2 = await openExportDialogPickFormat(page, 'Word');
     await dialog2.getByLabel('包含答案与解析（放在文末「参考答案」部分）').check();
-    await dialog2.getByLabel('包含原图（文件会变大）').check();
+    await dialog2.getByLabel('包含拍照原图（整题照片，文件会变大）').check();
     const second = await captureDownload(page, () => dialog2.getByRole('button', { name: '导出', exact: true }).click());
     const entries2 = unzipDocx(second.buffer);
     const documentXml2 = entries2['word/document.xml'] ?? '';

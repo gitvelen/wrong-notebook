@@ -4,8 +4,9 @@ import type { ParsedQuestionFromSchema } from './schema';
 
 // Import and re-export MistakeStatus from the single source of truth
 import type { MistakeStatus } from '@/lib/question/mistake-status';
-import type { QuestionType } from '@/lib/question/question-type';
+import type { CustomQuestionTypeInfo } from '@/lib/question/custom-question-type';
 import type { NarrationSegment } from '../svg-animation';
+import type { ThinkingLevel } from './thinking-level';
 export type { MistakeStatus };
 
 export type DifficultyLevel = 'easy' | 'medium' | 'hard' | 'harder';
@@ -23,13 +24,19 @@ export interface ReanswerQuestionResult {
     mistakeStatus: MistakeStatus;
     subject?: string; // AI 判断的学科，自定义模板未输出时为空
     difficultyStars?: number | null; // AI 评定的难度星级 1~5，未输出时为空
-    questionType?: QuestionType | null; // AI 判断的题型，未输出或无法识别时为空
+    questionType?: string | null; // AI 判断的题型（内置 key 或 custom_N），未输出或无法识别时为空
 }
 
 /** 重新解题时用于选择题型专属讲解规则的受控上下文。 */
 export interface ReanswerContext {
     questionType?: string | null;
     knowledgePoints?: readonly string[];
+    /** 用户自定义题型：匹配当前题型时使用其讲解说明 */
+    customQuestionTypes?: readonly CustomQuestionTypeInfo[];
+    /** 可选流式增量回调 */
+    onDelta?: (chunk: string) => void;
+    /** 客户端中止信号 */
+    signal?: AbortSignal;
 }
 
 export type { FigureResult } from './schema';
@@ -81,6 +88,52 @@ export interface AnswerGradingResult {
     reason: string;
 }
 
+/** 试卷逐题批改的判定结果 */
+export type ExamGradingVerdict = 'correct' | 'partial' | 'wrong';
+
+/** 多小问题目中的一个小问，index 从 1 开始 */
+export interface ExamSubQuestionGradingInput {
+    index: number;
+    questionText: string;
+    answerText: string;
+    /** 学生在该小问上的作答文字（未 OCR 时为空，由作答图判定） */
+    studentAnswerText?: string | null;
+}
+
+/** 试卷逐题批改输入：作答图或文字至少提供一项 */
+export interface ExamAnswerGradingInput {
+    questionText: string;
+    answerText: string;
+    analysis?: string | null;
+    /** 题型名称（选择题/填空题/解答题等）；为空时按通用规则判定 */
+    questionType?: string | null;
+    /** 切出的作答区域图片（base64，不含 data URI 前缀） */
+    imageBase64?: string | null;
+    mimeType?: string;
+    /** 已 OCR 或人工录入的作答文字 */
+    studentAnswerText?: string | null;
+    /** 多小问逐问作答；为空时按整题判定 */
+    subQuestions?: readonly ExamSubQuestionGradingInput[] | null;
+    language?: 'zh' | 'en';
+}
+
+export interface ExamSubQuestionGradingResult {
+    index: number;
+    verdict: ExamGradingVerdict;
+    /** 该小问得分百分比 0~100 */
+    score: number;
+    comment: string;
+}
+
+export interface ExamAnswerGradingResult {
+    verdict: ExamGradingVerdict;
+    /** 整题得分百分比 0~100（多小问时为各问综合） */
+    score: number;
+    comment: string;
+    /** 多小问逐问结果；单小问或整题判定时为空数组 */
+    subResults: ExamSubQuestionGradingResult[];
+}
+
 export interface MasteryEvaluationResult {
     probability: number; // 0~1
     reason: string;
@@ -97,6 +150,10 @@ export interface TagSuggestionInput {
     gradeSemester?: string | null;
     /** 该学段没有内置课程知识点：允许 AI 自行命名，allowedTags 仅供优先复用 */
     allowCustom?: boolean;
+    /** 用户自定义题型：提示词会带上名称与说明，AI 可输出对应 key */
+    customQuestionTypes?: readonly CustomQuestionTypeInfo[];
+    /** 多小问题目：逐问选择知识点，整题 tags 仍作为汇总 */
+    subQuestions?: readonly { index: number; stem: string; answer: string }[];
 }
 
 export type { TagSuggestionResult } from './schema';
@@ -113,11 +170,13 @@ export interface CandidateTags {
 export interface AIService {
     /** 只识别年级学期，用于直接录入或外部识别结果缺少年级的情况。 */
     recognizeGrade(questionText: string): Promise<string | null>;
-    analyzeImage(imageBase64: string, mimeType?: string, language?: 'zh' | 'en', grade?: GradeLevel | null, subject?: string | null, gradeSemester?: string | null, candidateTags?: CandidateTags, referenceText?: string | null): Promise<ParsedQuestionFromSchema>;
-    /** originalFigureSvg：原题的 SVG 配图，新题需要配图时据此重新绘制 */
-    generateSimilarQuestion(originalQuestion: string, knowledgePoints: string[], language?: 'zh' | 'en', difficulty?: DifficultyLevel, gradeSemester?: string | null, originalFigureSvg?: string | null): Promise<ParsedQuestionFromSchema>;
+    analyzeImage(imageBase64: string, mimeType?: string, language?: 'zh' | 'en', grade?: GradeLevel | null, subject?: string | null, gradeSemester?: string | null, candidateTags?: CandidateTags, referenceText?: string | null, customQuestionTypes?: readonly CustomQuestionTypeInfo[]): Promise<ParsedQuestionFromSchema>;
+    /** originalFigureSvg：原题的 SVG 配图，新题需要配图时据此重新绘制；questionType：新题必须保持的题型 */
+    generateSimilarQuestion(originalQuestion: string, knowledgePoints: string[], language?: 'zh' | 'en', difficulty?: DifficultyLevel, gradeSemester?: string | null, originalFigureSvg?: string | null, questionType?: string | null): Promise<ParsedQuestionFromSchema>;
     /** 根据题目图片单独重绘配图 */
     generateFigureSvg(imageBase64: string, mimeType: string, questionText?: string | null): Promise<FigureResult>;
+    /** 为解析生成配图：解析无需用图说明时 figureSvg 为 null */
+    generateAnalysisFigure(questionText: string, analysis: string, figureSvg?: string | null): Promise<FigureResult>;
     reanswerQuestion(questionText: string, language?: 'zh' | 'en', subject?: string | null, imageBase64?: string, gradeSemester?: string | null, candidateTags?: CandidateTags, context?: ReanswerContext): Promise<ReanswerQuestionResult>;
     analyzeForGeogebra(questionText: string, answerText: string, analysis: string, previousErrors?: string): Promise<GeogebraAnalysisResult>;
     /** 只修复各字段中的 LaTeX 语法，返回 AI 修复后的字段内容 */
@@ -129,6 +188,8 @@ export interface AIService {
     evaluateMastery(input: MasteryEvaluationInput): Promise<MasteryEvaluationResult>;
     /** 对照标准答案判定学生答案是否正确 */
     gradeAnswer(input: AnswerGradingInput): Promise<AnswerGradingResult>;
+    /** 试卷逐题批改：按作答图/文字给出 correct/partial/wrong、得分建议与评语，多小问逐问判定 */
+    gradeExamAnswer(input: ExamAnswerGradingInput): Promise<ExamAnswerGradingResult>;
     /** 从标签库中选知识点，并评定难度星级 */
     suggestKnowledgeTags(input: TagSuggestionInput): Promise<TagSuggestionResult>;
     /** 把多题文字（按行号）或一张多题图片分成独立的题目；图片分题必须把图片随请求发给模型 */
@@ -143,8 +204,8 @@ export interface AIConfig {
     authToken?: string;
     baseUrl?: string;
     model?: string;
-    /** 思考型模型的思考力度（如 GLM 的 low），未设置时不发送该参数 */
-    reasoningEffort?: 'low' | 'medium' | 'high';
+    /** 思考等级：按渠道接口格式发送；空表示沿用服务端默认行为 */
+    thinkingLevel?: ThinkingLevel;
     /** 附加请求头（兼容接口要求客户端标识时使用，如 MiniMax Code） */
     headers?: Record<string, string>;
     // Azure OpenAI 特有字段

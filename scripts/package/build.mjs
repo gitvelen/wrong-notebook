@@ -6,7 +6,8 @@
  *   node scripts/package/build.mjs npm                     生成 npm 包目录 dist/npm 并 npm pack
  *   node scripts/package/build.mjs desktop [electron-builder 参数...]
  *                                                          打包 Windows / macOS / Linux 桌面安装包
- *   node scripts/package/build.mjs fnos --arch x86|arm     打包飞牛OS fpk（需要 fnpack）
+ *   node scripts/package/build.mjs fnos --arch x86|arm [--key <私钥> --cert <证书> | --nosign]
+ *                                                          打包飞牛OS fpk（需要 fnpack；签名也可通过环境变量 FNOS_SIGN_KEY / FNOS_SIGN_CERT 指定）
  *   node scripts/package/build.mjs synology                打包群晖 SPK（Docker 套件，无需 bundle；安装时在线拉取镜像）
  *   node scripts/package/build.mjs synology --arch x86_64 --image <镜像.tar.gz>   内置镜像的群晖 SPK（arch 取 x86_64 或 arm64，qnap 同）
  *   node scripts/package/build.mjs qnap                    打包威联通 QPKG（Docker 套件，需要 QDK qbuild）
@@ -25,6 +26,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildAndroidRuntime } from './android-runtime.mjs';
 import { androidVersionCode } from './android-version.mjs';
+import { qnapVersion, synologyVersion } from './nas-version.mjs';
+import { prunePrismaRuntime } from './prune-prisma.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DIST = path.join(ROOT, 'dist');
@@ -40,9 +43,10 @@ const version = String(flags.version || process.env.PACKAGE_VERSION || rootPkg.v
 function parseFlags(args) {
     const out = { _: [] };
     for (let i = 0; i < args.length; i++) {
-        const m = /^--(version|arch|flavor|mode|image)(?:=(.*))?$/.exec(args[i]);
+        const m = /^--(version|arch|flavor|mode|image|key|cert)(?:=(.*))?$/.exec(args[i]);
         if (m) out[m[1]] = m[2] ?? args[++i];
         else if (args[i] === '--skip-build') out.skipBuild = true;
+        else if (args[i] === '--nosign') out.nosign = true;
         else out._.push(args[i]);
     }
     return out;
@@ -97,8 +101,9 @@ function buildSeedDatabase() {
     const seedDb = path.join(WORK, 'seed.db');
     const scriptsOut = path.join(WORK, 'dist-scripts');
     const env = { DATABASE_URL: `file:${seedDb.split(path.sep).join('/')}` };
+    const runtimeScriptsManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/runtime-scripts.manifest.json'), 'utf-8'));
     runNodeBin('typescript/bin/tsc', [
-        'scripts/rebuild-system-tags.ts', 'scripts/seed-chinese-primary.ts', 'scripts/seed-university-grades.ts', '--outDir', scriptsOut,
+        ...runtimeScriptsManifest.compile, '--outDir', scriptsOut,
         '--esModuleInterop', '--resolveJsonModule', '--skipLibCheck', '--module', 'commonjs', '--target', 'ES2022',
     ]);
     runNodeBin('prisma/build/index.js', ['migrate', 'deploy'], { env });
@@ -137,45 +142,51 @@ function collectRuntimeDependencies(nodeModules) {
     return deps;
 }
 
-/**
- * 精简 Prisma 相关文件，缩小桌面版和飞牛OS 安装包：
- *   - 查询引擎只保留本平台的一份（.prisma/client 内），删除其他平台和重复的副本
- *   - 删除 Prisma Client 中只用于 Edge / WebAssembly / React Native 的运行时
- * 迁移只需 schema 引擎；Prisma CLI 用到查询引擎时由 launcher.js 通过 PRISMA_QUERY_ENGINE_LIBRARY 指向保留的那一份
- */
+/** 精简 Prisma 副本，缩小桌面版、飞牛OS 安装包与 Docker 镜像 */
 function pruneBundle() {
-    const nodeModules = path.join(BUNDLE, 'node_modules');
-    const isQueryEngine = (name) => /^(lib)?query_engine[-_.]/.test(name);
-    const native = fs.readdirSync(path.join(ROOT, 'node_modules', '@prisma', 'engines')).find(isQueryEngine);
-    if (!native) throw new Error('未找到本平台的 Prisma 查询引擎');
-    const before = dirSize(nodeModules);
-
-    const clientDir = path.join(nodeModules, '.prisma', 'client');
-    for (const name of fs.readdirSync(clientDir)) {
-        if ((isQueryEngine(name) && name !== native) || name.startsWith('query_engine_bg.')) rm(path.join(clientDir, name));
-    }
-    for (const dir of [path.join(nodeModules, 'prisma'), path.join(nodeModules, '@prisma', 'engines')]) {
-        for (const name of fs.readdirSync(dir)) if (isQueryEngine(name)) rm(path.join(dir, name));
-    }
-    const runtimeDir = path.join(nodeModules, '@prisma', 'client', 'runtime');
-    for (const name of fs.readdirSync(runtimeDir)) {
-        if (/\.wasm$|^(edge|edge-esm|wasm|react-native)\.(js|d\.ts)$/.test(name)) rm(path.join(runtimeDir, name));
-    }
-    for (const pkg of ['adapter-libsql', 'driver-adapter-utils']) rm(path.join(nodeModules, '@prisma', pkg));
-
-    if (!fs.existsSync(path.join(clientDir, native))) throw new Error(`.prisma/client 中缺少本平台查询引擎 ${native}`);
-    const mb = (bytes) => `${(bytes / 1048576).toFixed(0)}MB`;
-    log(`精简 node_modules：${mb(before)} → ${mb(dirSize(nodeModules))}`);
+    prunePrismaRuntime(path.join(BUNDLE, 'node_modules'));
 }
 
-function dirSize(dir) {
-    let total = 0;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) total += dirSize(full);
-        else if (entry.isFile()) total += fs.statSync(full).size;
+/**
+ * sharp 在 Windows 下把 libvips-*.dll、glib-2.0 等动态库放在 @img/sharp-win32-<arch>/lib；
+ * Next.js standalone 只追踪 .node 入口而遗漏同目录 DLL，打包前完整复制本机 @img 目录。
+ */
+export function syncNativeImgPackages(srcNodeModules, destNodeModules) {
+    const srcImg = path.join(srcNodeModules, '@img');
+    if (!fs.existsSync(srcImg)) return false;
+    const destImg = path.join(destNodeModules, '@img');
+    rm(destImg);
+    copy(srcImg, destImg);
+    return true;
+}
+
+/** 校验服务端 bundle 中的 sharp 原生运行时，避免 Windows 缺少 libvips DLL 导致运行时 500 */
+export function verifySharpRuntime(serverRoot, platform = process.platform) {
+    const imgDir = path.join(serverRoot, 'node_modules', '@img');
+    if (!fs.existsSync(imgDir)) {
+        throw new Error(`${serverRoot} 缺少 sharp 原生依赖目录：node_modules/@img`);
     }
-    return total;
+    const entries = fs.readdirSync(imgDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+    if (platform === 'win32') {
+        const winPkgs = entries.filter((name) => name.startsWith('sharp-win32-'));
+        if (winPkgs.length === 0) {
+            throw new Error(`${serverRoot} 缺少 Windows sharp 原生包：node_modules/@img/sharp-win32-*`);
+        }
+        for (const pkg of winPkgs) {
+            const libDir = path.join(imgDir, pkg, 'lib');
+            const libFiles = fs.existsSync(libDir) ? fs.readdirSync(libDir) : [];
+            if (!libFiles.some((file) => /^sharp-.*\.node$/i.test(file))) {
+                throw new Error(`${serverRoot} 缺少 sharp 原生模块：node_modules/@img/${pkg}/lib/sharp-*.node`);
+            }
+            if (!libFiles.some((file) => /^libvips.*\.dll$/i.test(file))) {
+                throw new Error(`${serverRoot} 缺少 sharp 运行时动态库：node_modules/@img/${pkg}/lib/libvips*.dll`);
+            }
+        }
+        return;
+    }
+    if (!entries.some((name) => name.startsWith('sharp-'))) {
+        throw new Error(`${serverRoot} 缺少 sharp 原生包：node_modules/@img/sharp-*`);
+    }
 }
 
 function buildBundle() {
@@ -222,6 +233,8 @@ function buildBundle() {
     for (const dir of ['.prisma', 'prisma', '@prisma']) {
         copy(path.join(ROOT, 'node_modules', dir), path.join(BUNDLE, 'node_modules', dir));
     }
+    syncNativeImgPackages(path.join(ROOT, 'node_modules'), path.join(BUNDLE, 'node_modules'));
+    verifySharpRuntime(BUNDLE);
     pruneBundle();
     fs.copyFileSync(path.join(PACKAGING, 'runtime', 'launcher.js'), path.join(BUNDLE, 'launcher.js'));
     // MIT 许可证要求随软件分发许可证文本，npm、桌面版和飞牛OS 安装包都基于此目录
@@ -286,15 +299,25 @@ function buildDesktop() {
     copy(path.join(PACKAGING, 'desktop'), stage);
     copy(BUNDLE, path.join(stage, 'server'));
     fs.copyFileSync(path.join(ROOT, 'public', 'icons', 'icon.png'), path.join(stage, 'icon.png'));
-    run('npm', ['install', '--no-audit', '--no-fund'], { cwd: stage });
+    run('npm', ['ci', '--no-audit', '--no-fund'], { cwd: stage });
     log('electron-builder 打包');
     run('npx', ['electron-builder', '--publish', 'never', `-c.extraMetadata.version=${version}`, ...flags._], { cwd: stage });
     verifyDesktopOutput(path.join(stage, 'release'));
 }
 
-/** electron-builder 的文件过滤规则较多，打包后确认服务端关键文件确实进入安装包 */
-function verifyDesktopOutput(releaseDir) {
-    const required = ['launcher.js', 'server.js', '.next/BUILD_ID', 'node_modules/.prisma/client/index.js', 'prisma/seed.db', 'dist-scripts/scripts/seed-chinese-primary.js', 'dist-scripts/scripts/seed-university-grades.js'];
+/** electron-builder 的文件过滤规则较多，打包后确认桌面壳与服务端关键文件确实进入安装包 */
+export function verifyDesktopOutput(releaseDir, platform = process.platform) {
+    const manifestForCheck = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/runtime-scripts.manifest.json'), 'utf-8'));
+    const serverRequired = ['launcher.js', 'server.js', '.next/BUILD_ID', 'node_modules/.prisma/client/index.js', 'prisma/seed.db', ...manifestForCheck.startupSeed.map((s) => `dist-scripts/scripts/${s}`)];
+    const desktopPkg = readJson(path.join(PACKAGING, 'desktop', 'package.json'));
+    const rawFiles = desktopPkg.build?.fileOptions?.files ?? desktopPkg.build?.files;
+    const declaredFiles = Array.isArray(rawFiles) ? rawFiles : [];
+    const appRequired = Array.from(new Set([
+        'main.js',
+        'package.json',
+        'icon.png',
+        ...declaredFiles.filter((entry) => typeof entry === 'string' && !entry.startsWith('!') && !/[*?!]/.test(entry)),
+    ]));
     const roots = [];
     const walk = (dir, depth) => {
         if (depth > 6 || !fs.existsSync(dir)) return;
@@ -310,12 +333,15 @@ function verifyDesktopOutput(releaseDir) {
     };
     walk(releaseDir, 0);
     if (roots.length === 0) {
-        log('未找到解包目录，跳过安装包内容检查');
-        return;
+        throw new Error('未找到 electron-builder 解包目录，安装包内容检查失败');
     }
     for (const root of roots) {
-        const missing = required.filter((file) => !fs.existsSync(path.join(root, file)));
-        if (missing.length > 0) throw new Error(`${root} 缺少文件：${missing.join(', ')}`);
+        const missingServer = serverRequired.filter((file) => !fs.existsSync(path.join(root, file)));
+        if (missingServer.length > 0) throw new Error(`${root} 缺少文件：${missingServer.join(', ')}`);
+        verifySharpRuntime(root, platform);
+        const appRoot = path.join(path.dirname(root), 'app');
+        const missingApp = appRequired.filter((file) => !fs.existsSync(path.join(appRoot, file)));
+        if (missingApp.length > 0) throw new Error(`${appRoot} 缺少文件：${missingApp.join(', ')}`);
     }
     log(`安装包内容检查通过：${roots.map((r) => path.relative(ROOT, r)).join(', ')}`);
 }
@@ -330,7 +356,10 @@ function buildFnos() {
     copy(path.join(PACKAGING, 'fnos'), stage);
     copy(BUNDLE, path.join(stage, 'app', 'server'));
     const manifestFile = path.join(stage, 'manifest');
-    fs.writeFileSync(manifestFile, fs.readFileSync(manifestFile, 'utf8')
+    const manifestRaw = fs.readFileSync(manifestFile, 'utf8');
+    const appName = manifestRaw.match(/^appname\s*=\s*(\S+)/m)?.[1];
+    if (!appName) throw new Error('packaging/fnos/manifest 缺少 appname');
+    fs.writeFileSync(manifestFile, manifestRaw
         .replace(/^version\s*=.*$/m, `version               = ${version}`)
         .replace(/^platform\s*=.*$/m, `platform              = ${arch}`));
     // fnpack 不接受符号链接
@@ -349,23 +378,38 @@ function buildFnos() {
         log('未找到 fnpack，已生成打包目录 dist/fnos；在飞牛OS 或 Linux 上执行 fnpack build -d dist/fnos 即可');
         return;
     }
-    rm(path.join(stage, 'wrongnotebook.fpk'));
-    run('fnpack', ['build', '-d', '.'], { cwd: stage });
+    const signKey = flags.key || process.env.FNOS_SIGN_KEY;
+    const signCert = flags.cert || process.env.FNOS_SIGN_CERT;
+    if (Boolean(signKey) !== Boolean(signCert)) {
+        throw new Error('飞牛OS 签名必须同时提供私钥（--key / FNOS_SIGN_KEY）和证书（--cert / FNOS_SIGN_CERT）');
+    }
+
+    const builtFpk = path.join(stage, `${appName}.fpk`);
+    rm(builtFpk);
+    const fnpackArgs = ['build', '-d', '.'];
+    if (signKey && signCert) {
+        const absKey = path.resolve(signKey);
+        const absCert = path.resolve(signCert);
+        if (!fs.existsSync(absKey)) throw new Error(`找不到飞牛签名私钥：${absKey}`);
+        if (!fs.existsSync(absCert)) throw new Error(`找不到飞牛签名证书：${absCert}`);
+        fnpackArgs.push('--key', absKey, '--cert', absCert);
+    } else if (flags.nosign) {
+        fnpackArgs.push('--nosign');
+    } else {
+        const certProbe = spawnSync('fnpack', ['cert', 'status'], { stdio: 'ignore' });
+        if (certProbe.status !== 0) {
+            log('未提供飞牛签名证书且本机未导入证书，使用 --nosign 生成仅供调试的未签名安装包');
+            fnpackArgs.push('--nosign');
+        }
+    }
+    run('fnpack', fnpackArgs, { cwd: stage });
     const out = path.join(DIST, `WrongNotebook-FnOS-${version}-${arch}.fpk`);
-    fs.renameSync(path.join(stage, 'wrongnotebook.fpk'), out);
+    fs.renameSync(builtFpk, out);
     log(`飞牛OS 安装包已生成：${path.relative(ROOT, out)}`);
 }
 
-/** 群晖版本号需 [feature]-[build]；预览版已有序号，正式版补 -1（镜像标签仍用原始版本） */
-function synologyVersion(value) {
-    return value.includes('-') ? value : `${value}-1`;
-}
+// 群晖与威联通的版本号规则见 nas-version.mjs：正式版 build 号必须大于同日预览版，QPKG_VER 不截断。
 
-/** QPKG 的 QPKG_VER 最长 10 个字符；去掉年份前缀，镜像标签仍用完整版本 */
-function qnapVersion(value) {
-    const short = value.replace(/^20/, '');
-    return short.length <= 10 ? short : short.slice(0, 10);
-}
 
 /**
  * NAS 套件内置的镜像归档：`docker save` 格式并经 gzip 压缩，其中的镜像名须为
@@ -570,13 +614,17 @@ async function buildAndroid() {
 }
 
 const commands = { bundle: buildBundle, npm: buildNpm, desktop: buildDesktop, fnos: buildFnos, synology: buildSynology, qnap: buildQnap, android: buildAndroid };
-if (!commands[command]) {
-    console.error('用法：node scripts/package/build.mjs <bundle|npm|desktop|fnos|synology|qnap|android> [参数]');
-    process.exit(1);
-}
-try {
-    await commands[command]();
-} catch (error) {
-    console.error(`\n[package] ${error.message}`);
-    process.exit(1);
+// 仅直接运行本文件时执行命令；被测试 import 时不解析命令、不启动构建
+const isDirectRun = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isDirectRun) {
+    if (!commands[command]) {
+        console.error('用法：node scripts/package/build.mjs <bundle|npm|desktop|fnos|synology|qnap|android> [参数]');
+        process.exit(1);
+    }
+    try {
+        await commands[command]();
+    } catch (error) {
+        console.error(`\n[package] ${error.message}`);
+        process.exit(1);
+    }
 }

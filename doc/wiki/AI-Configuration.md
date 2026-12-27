@@ -15,27 +15,32 @@ AI 设置、连接测试、模型列表与提示词设置只向管理员开放�
 
 | 提供商 | 必需参数 | 地址与默认模型 |
 | --- | --- | --- |
-| MiniMax | API Key | 默认 `https://api.minimax.cn/v1`；代码默认 `MiniMax-M3.1-Flash` |
+| MiniMax | API Key | 默认 `https://api.minimax.cn/v1`；代码默认 `DeepSeek-Flash` |
 | MiniMax Code OAuth | 在设置页网页登录 MiniMax Code 账号 | 固定接口 `https://agent.minimax.cn/mavis/api/v1/llm`；代码默认 `MiniMax-M3.1-Flash` |
 | MiniMax Code OAuth（国际站） | 在设置页单独网页登录；需海外网络 | 固定接口 `https://agent.minimax.io/mavis/api/v1/llm`；代码默认 `MiniMax-M3.1-Flash` |
 | 硅基流动 SiliconFlow（国内站） | API Key；注册并实名认证后有免费文字模型 | 默认 `https://api.siliconflow.cn/v1`；代码默认免费模型 `THUDM/GLM-Z1-9B-0414`（仅文字输入） |
-| 硅基流动（国际站） | API Key；独立账号，新用户有 $1 赠金 | 默认 `https://api.siliconflow.com/v1`；代码默认 `Qwen/Qwen2.5-VL-7B-Instruct`（支持图片输入） |
-| 智谱 GLM | API Key | 默认 `https://open.bigmodel.cn/api/paas/v4`；代码默认 `glm-5.3-flash`，请求自动带 `reasoning_effort: low` 避免思考型模型深思考拖慢识别 |
-| 智谱 GLM Coding Plan | API Key（Z 计划包月订阅） | 默认 `https://open.bigmodel.cn/api/coding/paas/v4`（改成 `api/paas/v4` 不计入套餐、按量计费）；代码默认 `glm-5.3-flash`，请求自动带 `reasoning_effort: low`；套餐不含语音合成 |
-| DeepSeek | API Key | 默认 `https://api.deepseek.com`；代码默认 `deepseek-v4-flash` |
+| 硅基流动（国际站） | API Key；独立账号，新用户有 $1 赠金 | 默认 `https://api.siliconflow.com/v1`；代码默认 `Qwen/Qwen3-VL-8B-Instruct`（支持图片输入） |
+| 智谱 GLM | API Key | 默认 `https://open.bigmodel.cn/api/paas/v4`；代码默认 `glm-5.4`，思考等级默认 `低`，避免思考型模型深思考拖慢识别 |
+| 智谱 GLM Coding Plan | API Key（Z 计划包月订阅） | 默认 `https://open.bigmodel.cn/api/coding/paas/v4`（改成 `api/paas/v4` 不计入套餐、按量计费）；代码默认 `glm-5.3-flash`，思考等级默认 `低`；套餐不含语音合成 |
+| DeepSeek | API Key | 默认 `https://api.deepseek.com`；代码默认 `deepseek-flash` |
 | Kimi | API Key | 默认 `https://api.moonshot.cn/v1`；代码默认 `kimi-k3.1-pro` |
-| 千问 Qwen | API Key（推荐百炼 Token Plan，以 `sk-sp-` 开头） | 默认 Token Plan 地址 `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`，按量付费的 Key 改填 `https://dashscope.aliyuncs.com/compatible-mode/v1`；代码默认 `qwen3.8-max` |
-| 阶跃星辰 StepFun | API Key（推荐 Step Plan 套餐） | 默认 Step Plan 地址 `https://api.stepfun.com/step_plan/v1`，按量付费改填 `https://api.stepfun.com/v1`，国际站 `https://api.stepfun.ai/v1`；代码默认 `step-5-preview` |
+| 千问 Qwen | API Key（推荐百炼 Token Plan，以 `sk-sp-` 开头） | 默认 Token Plan 地址 `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`，按量付费的 Key 改填 `https://dashscope.aliyuncs.com/compatible-mode/v1`；代码默认 `qwen4-max` |
+| 阶跃星辰 StepFun | API Key（推荐 Step Plan 套餐） | 默认 Step Plan 地址 `https://api.stepfun.com/step_plan/v1`，按量付费改填 `https://api.stepfun.com/v1`，国际站 `https://api.stepfun.ai/v1`；代码默认 `step-5` |
+| 小米 MiMo | API Key | 默认 `https://api.xiaomimimo.com/v1`（Token Plan 改填控制台页面地址）；代码默认 `mimo-v2.6-pro` |
+| 腾讯混元（TokenHub） | API Key | 默认 `https://tokenhub.tencentmaas.com/v1`，国际站 `https://tokenhub-intl.tencentmaas.com/v1`；代码默认 `hy4` |
+| 百度千帆（ERNIE） | API Key | 默认 `https://qianfan.baidubce.com/v2`；代码默认 `ernie-5.1` |
 | 火山引擎 豆包 | API Key（按量付费；订阅套餐时选择对应的套餐渠道） | 默认 `https://ark.cn-beijing.volces.com/api/v3`，国际站 `https://ark.ap-southeast.bytepluses.com/api/v3`；代码默认 `doubao-seed-evolving` |
 | 火山引擎 Agent Plan | Agent Plan 专属 API Key | 默认 `https://ark.cn-beijing.volces.com/api/plan/v3`；代码默认 `doubao-seed-evolving`（也可填 `ark-code-latest`，使用方舟控制台「开通管理」中选择的模型）；套餐含豆包语音合成 |
 | 火山引擎 Coding Plan | 火山方舟 API Key | 默认 `https://ark.cn-beijing.volces.com/api/coding/v3`（改成 `/api/v3` 不计入套餐、按量计费）；代码默认 `doubao-seed-evolving`（也可填 `ark-code-latest`，使用方舟控制台「开通管理」中选择的模型）；套餐不含语音合成 |
 | 火山引擎（免费试用） | 火山方舟 API Key | 默认 `https://ark.cn-beijing.volces.com/api/v3`；使用新用户的[免费推理额度](https://www.volcengine.com/docs/82379/1399514)，开启「安心体验模式」后用完自动暂停，不产生费用 |
 | Ollama（本地） | API Key 填 `ollama`（本地服务要求非空但忽略内容），需支持图片输入的模型 | 默认 `http://localhost:11434/v1`；代码默认 `qwen3-vl:8b`。Docker 部署时填宿主机地址，并让 Ollama 监听局域网 |
+| xAI Grok | API Key | 默认 `https://api.x.ai/v1`；代码默认 `grok-4.7` |
+| OpenRouter | API Key | 默认 `https://openrouter.ai/api/v1`；代码默认 `openrouter/auto`（按请求自动路由或指定 `provider/model`） |
 | Anthropic 或兼容接口 | API Key、模型 | 默认 `https://api.anthropic.com`；代码默认 `claude-sonnet-5-5` |
 | Azure OpenAI | API Key、Endpoint、部署名称 | API 版本默认 `2024-02-15-preview`；模型字段用于显示 |
-| OpenAI 或兼容接口（Chat Completions） | API Key | 默认 `https://api.openai.com/v1`；代码默认 `gpt-6.1-sol` |
-| OpenAI Responses API（通用） | API Key | 默认 `https://api.openai.com/v1`；代码默认 `gpt-6.1-sol` |
-| Gemini | API Key、可用模型 | 官方 API；代码默认 `gemini-2.5-flash` |
+| OpenAI 或兼容接口（Chat Completions） | API Key | 默认 `https://api.openai.com/v1`；代码默认 `gpt-6.2-sol` |
+| OpenAI Responses API（通用） | API Key | 默认 `https://api.openai.com/v1`；代码默认 `gpt-6.2-sol` |
+| Gemini | API Key、可用模型 | 官方 API；代码默认 `gemini-4-hydrogen` |
 
 默认名称来自当前代码，不代表你的账户已开通这些模型。模型可用性、计费和能力以服务商为准。
 
@@ -44,6 +49,12 @@ OpenAI 兼容服务的 Base URL 应包含其要求的 API 路径；Anthropic 兼
 接入兼容 Responses 的网关时，选择「OpenAI Responses API（通用）」，填写该网关的 API Key、Base URL（例如 `https://api.example.com/v1`）和模型 ID。应用将 Base URL 与 `/responses` 拼接；网关没有 `/models` 时可以手动填写模型名。需要识图时选择支持图片输入的模型，并用「测试连接」确认。
 
 本地 Ollama 通过 OpenAI 兼容接口接入。先 `ollama pull qwen3-vl:8b` 拉取支持图片输入的模型，再在「设置 → AI 设置」选择 Ollama；Base URL 和模型留空时用默认值。应用在服务端发起调用：Docker 部署时 `localhost` 指向容器，需填宿主机的局域网地址（如 `http://ollama-host.example.com:11434/v1`），并把 Ollama 的 `OLLAMA_HOST` 设为 `0.0.0.0`。识别准确率取决于所选模型的视觉能力。
+
+## 思考等级
+
+推理模型可在「设置 → AI 设置」的模型字段下方选择思考等级；可选项按当前模型实际支持的档位（在 `关闭思考` / `极低` / `低` / `中` / `高` / `极高` / `最大` 中按服务商模型列表或模型规格筛选，例如 Gemini 4 支持 `极高`、GLM-5.4 / Kimi K3.1 支持 `低`/`高`/`最大`、Claude 4.6 及 5+ 支持 `极高`/`最大`）动态显示。刷新模型列表会更新可选项，已保存的等级会保留，「默认（未设置）」沿用服务商默认行为；智谱 GLM 与智谱 GLM Coding Plan 两个渠道例外，未设置时按预设发送 `低`。
+
+各渠道按自己的接口格式发送：OpenAI / Compatible、Azure 与 Responses 使用 `reasoning_effort` / `reasoning.effort`（OpenAI 与 xAI Grok 4+ 自动改用 `max_completion_tokens`；小米 MiMo 与美团 LongCat 官网使用 `thinking: { type: "enabled" | "disabled" }`；腾讯混元 TokenHub 关闭思考时使用 `no_think`），Anthropic 使用 `output_config.effort`（支持自适应思考的 Claude 模型同时附带 `thinking: { type: "adaptive" }`），Gemini 2.5 使用 `thinkingBudget`，Gemini 3 起使用 `thinkingLevel`。连接测试与正常调用使用同一档位；思考耗时与 token 计入服务商额度。
 
 ## MiniMax Code OAuth
 
@@ -66,7 +77,7 @@ MiniMax Code OAuth 用 MiniMax Code 账号登录后调用模型，不需要 API 
 - **需海外网络**：从中国大陆访问 `account.minimax.io` 会被重定向到国内站，得到的凭据在国际站接口无效；请通过海外网络或代理使用，并让服务端走同一网络（如 `HTTPS_PROXY`）。
 - **登录与签到**：在“设置 → AI 设置”选择「MiniMax Code OAuth（国际站）」后单独网页登录，账号区域同样显示登录状态、剩余积分和今日签到，可独立开关每日自动签到。
 - **配置分开**：国际站的模型和自动签到使用 `MINIMAX_CODE_GLOBAL_MODEL`、`MINIMAX_CODE_GLOBAL_AUTO_CHECKIN`；国内站仍用 `MINIMAX_CODE_MODEL`、`MINIMAX_CODE_AUTO_CHECKIN`。两个站的凭据存放在 `minimax-code.json` 的不同区块中。
-- **默认模型**：`MiniMax-M3.1-Flash`；也可选 `MiniMax-M3`、`MiniMax-M3.1-Flash-Preview` 等国际站模型，以设置页的模型提示为准。
+- **默认模型**：`MiniMax-M3.1-Flash`；也可选 `DeepSeek-Flash`、`MiniMax-M4`、`MiniMax-M3` 等国际站模型，以设置页的模型提示为准。
 
 该渠道同样使用 MiniMax Code 桌面客户端的 OAuth 设备码授权，不是官方开放接口；MiniMax 可能随时调整或限制，请遵守其服务条款。
 
@@ -76,7 +87,7 @@ MiniMax Code OAuth 用 MiniMax Code 账号登录后调用模型，不需要 API 
 
 - **国内站**：默认地址 `https://api.siliconflow.cn/v1`，默认免费文字模型 `THUDM/GLM-Z1-9B-0414`。注册并完成实名认证后，还可使用 `THUDM/GLM-4-9B-0414`、`Qwen/Qwen2.5-7B-Instruct`、`Qwen/Qwen3-8B`、`Qwen/Qwen3.5-4B`、`deepseek-ai/DeepSeek-R1-0528-Qwen3-8B`、`XingChenAGI/Xing4.0-29B` 等免费模型。它们都只支持文字输入且有固定速率限制，适合解题、判分、知识点等纯文字任务。
 - **国内站图片识别**：免费模型不能看图；拍照识别、配图重绘等任务可改用同一 Key 下的付费视觉模型，或在“渠道分工”中把图片识别交给其他渠道。
-- **国际站**：默认地址 `https://api.siliconflow.com/v1`，默认模型 `Qwen/Qwen2.5-VL-7B-Instruct`（支持图片输入、价格较低）。独立注册，新用户有 $1 体验赠金，之后按量付费；国际站没有长期免费的文字模型。
+- **国际站**：默认地址 `https://api.siliconflow.com/v1`，默认模型 `Qwen/Qwen3-VL-8B-Instruct`（支持图片输入、价格较低）。独立注册，新用户有 $1 体验赠金，之后按量付费；国际站没有长期免费的文字模型。
 - **配置项**：国内站 `SILICONFLOW_API_KEY`、`SILICONFLOW_BASE_URL`、`SILICONFLOW_MODEL`；国际站 `SILICONFLOW_GLOBAL_API_KEY`、`SILICONFLOW_GLOBAL_BASE_URL`、`SILICONFLOW_GLOBAL_MODEL`。API Key 分别从[国内站控制台](https://cloud.siliconflow.cn/account/ak)和[国际站控制台](https://cloud.siliconflow.com/account/ak)获取；免费模型、赠金资格和速率限制以账户页面显示为准。
 
 ## 云端语音讲解
@@ -102,7 +113,7 @@ MiniMax Code OAuth 用 MiniMax Code 账号登录后调用模型，不需要 API 
 
 ## 环境变量
 
-基础选择使用 `AI_PROVIDER`，默认 `minimax`，可选 `minimax`、`minimax-code`、`minimax-code-global`、`glm`、`glm-coding`、`deepseek`、`kimi`、`qwen`、`stepfun`、`volcengine`、`volcengine-agent`、`volcengine-coding`、`volcengine-free`、`siliconflow`、`siliconflow-global`、`ollama`、`anthropic`、`azure`、`openai`、`openai-responses`、`gemini`。
+基础选择使用 `AI_PROVIDER`，默认 `minimax`，可选 `minimax`、`minimax-code`、`minimax-code-global`、`glm`、`glm-coding`、`deepseek`、`kimi`、`qwen`、`stepfun`、`mimo`、`hunyuan`、`qianfan`、`volcengine`、`volcengine-agent`、`volcengine-coding`、`volcengine-free`、`siliconflow`、`siliconflow-global`、`ollama`、`xai`、`openrouter`、`anthropic`、`azure`、`openai`、`openai-responses`、`gemini`。
 
 | 提供商 | 配置项 |
 | --- | --- |
@@ -115,6 +126,9 @@ MiniMax Code OAuth 用 MiniMax Code 账号登录后调用模型，不需要 API 
 | Kimi | `KIMI_API_KEY`、`KIMI_BASE_URL`、`KIMI_MODEL` |
 | 千问 Qwen | `QWEN_API_KEY`、`QWEN_BASE_URL`、`QWEN_MODEL` |
 | 阶跃星辰 StepFun | `STEPFUN_API_KEY`、`STEPFUN_BASE_URL`、`STEPFUN_MODEL` |
+| 小米 MiMo | `MIMO_API_KEY`、`MIMO_BASE_URL`、`MIMO_MODEL` |
+| 腾讯混元（TokenHub） | `HUNYUAN_API_KEY`、`HUNYUAN_BASE_URL`、`HUNYUAN_MODEL` |
+| 百度千帆（ERNIE） | `QIANFAN_API_KEY`、`QIANFAN_BASE_URL`、`QIANFAN_MODEL` |
 | 火山引擎 豆包 | `VOLCENGINE_API_KEY`、`VOLCENGINE_BASE_URL`、`VOLCENGINE_MODEL` |
 | 火山引擎 Agent Plan | `VOLCENGINE_AGENT_API_KEY`、`VOLCENGINE_AGENT_BASE_URL`、`VOLCENGINE_AGENT_MODEL` |
 | 火山引擎 Coding Plan | `VOLCENGINE_CODING_API_KEY`、`VOLCENGINE_CODING_BASE_URL`、`VOLCENGINE_CODING_MODEL` |
@@ -122,6 +136,8 @@ MiniMax Code OAuth 用 MiniMax Code 账号登录后调用模型，不需要 API 
 | 硅基流动 SiliconFlow（国内站） | `SILICONFLOW_API_KEY`、`SILICONFLOW_BASE_URL`、`SILICONFLOW_MODEL` |
 | 硅基流动（国际站） | `SILICONFLOW_GLOBAL_API_KEY`、`SILICONFLOW_GLOBAL_BASE_URL`、`SILICONFLOW_GLOBAL_MODEL` |
 | Ollama（本地） | `OLLAMA_API_KEY`（可填 `ollama`）、`OLLAMA_BASE_URL`、`OLLAMA_MODEL` |
+| xAI Grok | `XAI_API_KEY`、`XAI_BASE_URL`、`XAI_MODEL` |
+| OpenRouter | `OPENROUTER_API_KEY`、`OPENROUTER_BASE_URL`、`OPENROUTER_MODEL` |
 | 豆包语音（云端语音） | `VOLCENGINE_TTS_API_KEY` |
 | Anthropic | `ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL`、`ANTHROPIC_MODEL` |
 | Azure | `AZURE_OPENAI_API_KEY`、`AZURE_OPENAI_ENDPOINT`、`AZURE_OPENAI_DEPLOYMENT`、`AZURE_OPENAI_API_VERSION`、`AZURE_OPENAI_MODEL` |
@@ -145,7 +161,7 @@ SVG 配图与动画由语言模型输出代码生成，不调用图片生成接�
 
 ## 提示词与生成规则
 
-管理员可在“提示词”页自定义识别、解题和举一反三模板，适合按孩子的年级、薄弱点和习惯调整讲解方式与语气。默认模板可用“复制”取走，改好后用“用剪贴板替换”整体覆盖，也可“恢复默认”。模板中的 `{{变量}}` 会被替换为每道题的数据，遗漏时页面会列出；应用仍会补齐输出协议、语言、年级、知识点和生成题型规则。应用对生成题目还有统一约束：举一反三和试卷新题使用填空题或解答题，题目内容不含题号、分值和选择题选项。
+管理员可在“提示词”页自定义识别、解题和举一反三模板，适合按孩子的年级、薄弱点和习惯调整讲解方式与语气。默认模板可用“复制”取走，改好后用“用剪贴板替换”整体覆盖，也可“恢复默认”。模板中的 `{{变量}}` 会被替换为每道题的数据，遗漏时页面会列出；应用仍会补齐输出协议、语言、年级、知识点和生成题型规则。应用对生成题目还有统一约束：试卷新题按所选/来源题型生成，单选、多选、判断题保留选项或判断写法，其他题型使用填空题或解答题；题目内容不含题号和分值。
 
 ## 渠道分工与备用渠道
 
@@ -162,6 +178,8 @@ GeoGebra 的文字、不等式和标签参数按共用命令清单校验，重�
 ## 网络与凭据
 
 容器内的 `localhost` 指容器自身；AI 服务在其他主机或容器时，需要使用容器可访问的地址。需要代理时，可通过 `HTTP_PROXY` / `HTTPS_PROXY` 配置服务端网络。
+
+本机服务（`localhost`、`127.0.0.1`、`[::1]`）默认直连。其他主机可通过 `NO_PROXY=ai.lan,example.org:11434` 指定直连，重启服务后生效。
 
 API Key 保存在服务端配置中。备份 `config/` 时应妥善保存，反馈问题时只提供经过脱敏的配置、日志和错误信息。
 

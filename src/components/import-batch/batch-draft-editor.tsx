@@ -15,7 +15,7 @@ import { useLanguage } from "@/contexts/LanguageContext";
 import type { ImportBatchDetail } from "@/lib/import/import-batch-types";
 import { applyDraftSourceToAll, isItemReady } from "@/lib/question-split/draft";
 import type { BatchDraft, DraftRegion } from "@/lib/question-split/draft";
-import { acceptTextFixes, addImageItem, pendingTextFixes, restoreIgnored, setAllSelected, updateItem } from "@/lib/question-split/draft-ops";
+import { acceptTextFixes, addImageItem, deselectListeningItems, pendingTextFixes, restoreIgnored, selectOnlyMistakeMarked, setAllSelected, updateItem } from "@/lib/question-split/draft-ops";
 import { canContinueOnNextPage, useBatchContinuation } from "@/lib/hooks/use-batch-continuation";
 import { useDraftTextFix } from "@/lib/hooks/use-draft-text-fix";
 import type { DraftSaveState } from "@/lib/hooks/use-import-batch";
@@ -58,11 +58,15 @@ export function BatchDraftEditor({ batch, draft, onEdit, onUndo, canUndo, saveSt
     const ready = draft.items.filter((item) => item.selected && isItemReady(item, source));
     const allSelected = draft.items.length > 0 && draft.items.every((item) => item.selected || !isItemReady(item, source));
     const selectedWithoutRegion = draft.items.filter((item) => item.selected && !isItemReady(item, source)).length;
+    const mistakeMarkedReadyCount = draft.items.filter((item) => item.hasMistakeMark && isItemReady(item, source)).length;
+    const selectedListeningCount = draft.items.filter((item) => item.isListening && item.selected).length;
     const textFix = useDraftTextFix(batch.id, draft, onEdit);
     const continuation = useBatchContinuation(batch, image?.url ?? null, draft, onEdit);
     const pendingFixes = source === "text" ? pendingTextFixes(draft).length : 0;
     // 批量修正：已选、有文字、还没有待确认建议的题
     const fixTargets = source === "text" ? ready.filter((item) => !(item.fix && item.fix.original === item.text)).map((item) => item.key) : [];
+
+    const hasOverview = Boolean(image || pages?.length);
 
     const focusItem = (key: string) => {
         setHighlighted(key);
@@ -91,6 +95,33 @@ export function BatchDraftEditor({ batch, draft, onEdit, onUndo, canUndo, saveSt
                     </Button>
                 </div>
             </div>
+
+            {(mistakeMarkedReadyCount > 0 || selectedListeningCount > 0) && (
+                <div className="flex flex-wrap items-center gap-2" data-testid="draft-quick-filters">
+                    {mistakeMarkedReadyCount > 0 && (
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="draft-select-mistake-only"
+                            onClick={() => onEdit((current) => selectOnlyMistakeMarked(current, (item) => isItemReady(item, source)))}
+                        >
+                            {t.importBatch.selectMistakeMarkedOnly.replace("{count}", String(mistakeMarkedReadyCount))}
+                        </Button>
+                    )}
+                    {selectedListeningCount > 0 && (
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="draft-deselect-listening"
+                            onClick={() => onEdit((current) => deselectListeningItems(current))}
+                        >
+                            {t.importBatch.deselectListening.replace("{count}", String(selectedListeningCount))}
+                        </Button>
+                    )}
+                </div>
+            )}
 
             {draft.items.length > 0 && (
                 <div className="space-y-2 rounded-xl border bg-card p-3">
@@ -148,46 +179,54 @@ export function BatchDraftEditor({ batch, draft, onEdit, onUndo, canUndo, saveSt
 
             <ContinuationControls inputProps={continuation.inputProps} created={continuation.created} />
 
-            {image && (
-                <PageImageOverview imageUrl={image.url} items={draft.items} onSelectItem={focusItem} highlightedKey={highlighted} />
-            )}
-            {pages?.map((page) => (
-                <PageImageOverview key={page.page} imageUrl={page.url} pageNumber={page.page} items={draft.items} onSelectItem={focusItem} highlightedKey={highlighted} />
-            ))}
+            <div className={hasOverview ? "space-y-4 lg:grid lg:grid-cols-2 lg:items-start lg:gap-6" : "space-y-4"}>
+                {hasOverview && (
+                    <div className="space-y-4 lg:sticky lg:top-4 lg:self-start">
+                        {image && (
+                            <PageImageOverview imageUrl={image.url} items={draft.items} onSelectItem={focusItem} highlightedKey={highlighted} />
+                        )}
+                        {pages?.map((page) => (
+                            <PageImageOverview key={page.page} imageUrl={page.url} pageNumber={page.page} items={draft.items} onSelectItem={focusItem} highlightedKey={highlighted} />
+                        ))}
+                    </div>
+                )}
 
-            {draft.items.length === 0 ? (
-                <p className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">{t.importBatch.emptyDraft}</p>
-            ) : (
-                <ol className="space-y-3">
-                    {draft.items.map((item, index) => (
-                        <DraftItemCard
-                            key={item.key}
-                            item={item}
-                            index={index}
-                            total={draft.items.length}
-                            source={source}
-                            expanded={expanded === item.key}
-                            onToggleExpand={() => setExpanded((current) => (current === item.key ? null : item.key))}
-                            onEdit={onEdit}
-                            image={image}
-                            pages={pages}
-                            onAdjustRegion={() => setRegionTarget({ key: item.key, regions: item.regions })}
-                            highlighted={highlighted === item.key}
-                            onFixText={source === "text" ? () => void textFix.fix([item.key]) : undefined}
-                            fixing={textFix.fixingKeys.includes(item.key)}
-                            fixBusy={textFix.fixing}
-                            onContinue={image && canContinueOnNextPage(item, index, draft.items.length) ? () => continuation.pick(item.key) : undefined}
-                            continuing={continuation.busyKey === item.key}
-                        />
-                    ))}
-                </ol>
-            )}
+                <div className="space-y-3">
+                    {draft.items.length === 0 ? (
+                        <p className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">{t.importBatch.emptyDraft}</p>
+                    ) : (
+                        <ol className="space-y-3" data-testid="draft-list">
+                            {draft.items.map((item, index) => (
+                                <DraftItemCard
+                                    key={item.key}
+                                    item={item}
+                                    index={index}
+                                    total={draft.items.length}
+                                    source={source}
+                                    expanded={expanded === item.key}
+                                    onToggleExpand={() => setExpanded((current) => (current === item.key ? null : item.key))}
+                                    onEdit={onEdit}
+                                    image={image}
+                                    pages={pages}
+                                    onAdjustRegion={() => setRegionTarget({ key: item.key, regions: item.regions })}
+                                    highlighted={highlighted === item.key}
+                                    onFixText={source === "text" ? () => void textFix.fix([item.key]) : undefined}
+                                    fixing={textFix.fixingKeys.includes(item.key)}
+                                    fixBusy={textFix.fixing}
+                                    onContinue={image && canContinueOnNextPage(item, index, draft.items.length) ? () => continuation.pick(item.key) : undefined}
+                                    continuing={continuation.busyKey === item.key}
+                                />
+                            ))}
+                        </ol>
+                    )}
 
-            {(image || pages?.length) && (
-                <Button type="button" variant="outline" size="sm" onClick={() => setRegionTarget({ key: null, regions: [] })}>
-                    <Plus className="mr-1 h-4 w-4" />{t.importBatch.addQuestion}
-                </Button>
-            )}
+                    {hasOverview && (
+                        <Button type="button" variant="outline" size="sm" onClick={() => setRegionTarget({ key: null, regions: [] })}>
+                            <Plus className="mr-1 h-4 w-4" />{t.importBatch.addQuestion}
+                        </Button>
+                    )}
+                </div>
+            </div>
 
             <IgnoredContent ignored={draft.ignored} onRestore={(index) => onEdit((current) => restoreIgnored(current, index))} />
 

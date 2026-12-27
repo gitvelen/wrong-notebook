@@ -160,7 +160,7 @@ describe('后台事务持久化', () => {
         done.succeed();
         const batch = startBackgroundTask({ userId: 'u1', kind: 'retag_notebook', subject: '进行中', total: 5 });
         batch.setProgress(2, 5, 0);
-        flushBackgroundTasksForTest();
+        await flushBackgroundTasksForTest();
 
         // 模拟服务重启：内存清空后从文件重新读取
         resetBackgroundTasksForTest({ file });
@@ -173,16 +173,16 @@ describe('后台事务持久化', () => {
         expect(listBackgroundTasks('u2')).toEqual([]);
     });
 
-    it('清除已结束的事务后写盘，重启后不再出现', () => {
+    it('清除已结束的事务后写盘，重启后不再出现', async () => {
         startBackgroundTask({ userId: 'u1', kind: 'reanswer' }).succeed();
         clearFinishedBackgroundTasks('u1');
-        flushBackgroundTasksForTest();
+        await flushBackgroundTasksForTest();
 
         resetBackgroundTasksForTest({ file });
         expect(listBackgroundTasks('u1')).toEqual([]);
     });
 
-    it('变化后延迟合并写盘', () => {
+    it('变化后延迟合并异步写盘', async () => {
         vi.useFakeTimers();
         const task = startBackgroundTask({ userId: 'u1', kind: 'retag_notebook', total: 3 });
         task.setProgress(1);
@@ -190,6 +190,7 @@ describe('后台事务持久化', () => {
         expect(existsSync(file)).toBe(false);
 
         vi.advanceTimersByTime(1000);
+        await flushBackgroundTasksForTest();
         expect(JSON.parse(readFileSync(file, 'utf8'))[0]).toMatchObject({ userId: 'u1', progress: { done: 2, total: 3 } });
     });
 
@@ -208,5 +209,23 @@ describe('后台事务持久化', () => {
         writeFileSync(file, JSON.stringify([{ id: 'old', userId: 'u1', kind: 'reanswer', status: 'succeeded', startedAt: old, finishedAt: old, subject: null, progress: null, error: null, link: null }]));
         resetBackgroundTasksForTest({ file });
         expect(listBackgroundTasks('u1')).toEqual([]);
+    });
+
+    it('单用户已结束事务超过上限时只保留最新记录', async () => {
+        vi.useFakeTimers();
+        for (let i = 0; i < 36; i++) {
+            startBackgroundTask({ userId: 'u1', kind: 'reanswer', subject: `t${i}` }).succeed();
+            vi.advanceTimersByTime(1);
+        }
+        // 另一个用户的记录不受影响
+        startBackgroundTask({ userId: 'u2', kind: 'reanswer', subject: 'other' }).succeed();
+        await flushBackgroundTasksForTest();
+
+        const saved = JSON.parse(readFileSync(file, 'utf8')) as Array<{ userId: string; subject: string; finishedAt: string | null }>;
+        const u1 = saved.filter((task) => task.userId === 'u1' && task.finishedAt);
+        expect(u1).toHaveLength(30);
+        expect(u1.map((task) => task.subject)).toContain('t35');
+        expect(u1.map((task) => task.subject)).not.toContain('t5');
+        expect(saved.filter((task) => task.userId === 'u2')).toHaveLength(1);
     });
 });

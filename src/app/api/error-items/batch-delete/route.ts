@@ -5,6 +5,10 @@ import { withUser } from "@/lib/api-handler";
 import type { AuthenticatedContext } from "@/lib/api-handler";
 import { createLogger } from "@/lib/logger";
 import { batchDeleteSchema } from "@/lib/schemas/error-items";
+import { buildBatchResults } from "@/lib/error-list/batch-operation";
+import { getNotebookAccessSets, writableErrorItemWhere } from "@/lib/notebook-access";
+import { isAdmin } from "@/lib/auth-utils";
+import { deleteEntityMediaRefs } from "@/lib/media/lifecycle";
 
 const logger = createLogger('api:error-items:batch-delete');
 
@@ -25,21 +29,16 @@ export const POST = withUser(async (req: Request, { user }: AuthenticatedContext
 
         logger.debug({ userId: user.id, idsCount: ids.length }, 'Batch delete request');
 
-        // 查询所有要删除的错题，验证所有权
+        // 删除仅所有者或管理员：edit 共享成员可编辑，但不能删除共享错题
+        const admin = isAdmin(user);
+        const access = admin ? null : await getNotebookAccessSets(user.id);
         const itemsToDelete = await prisma.errorItem.findMany({
-            where: {
-                id: { in: ids },
-            },
-            select: {
-                id: true,
-                userId: true,
-            },
+            where: admin
+                ? { id: { in: ids } }
+                : { id: { in: ids }, ...writableErrorItemWhere(user.id, access!.ownedIds) },
+            select: { id: true },
         });
-
-        // 过滤出属于当前用户的错题
-        const ownedIds = itemsToDelete
-            .filter(item => item.userId === user.id)
-            .map(item => item.id);
+        const ownedIds = itemsToDelete.map(item => item.id);
 
         const unauthorizedIds = ids.filter(id => !ownedIds.includes(id));
 
@@ -56,6 +55,7 @@ export const POST = withUser(async (req: Request, { user }: AuthenticatedContext
                 },
             });
             deletedCount = result.count;
+            await deleteEntityMediaRefs("error_item", ownedIds);
         }
 
         logger.info({ deletedCount, requestedCount: ids.length, failedCount: unauthorizedIds.length }, 'Batch delete completed');
@@ -63,6 +63,7 @@ export const POST = withUser(async (req: Request, { user }: AuthenticatedContext
         return NextResponse.json({
             deleted: deletedCount,
             failed: unauthorizedIds,
+            results: buildBatchResults(ids, new Set(ownedIds)),
         });
     } catch (error) {
         logger.error({ error }, 'Error in batch delete');

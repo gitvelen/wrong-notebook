@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     failNextSave: false,
     crashAfterWrite: false,
     saveGate: null as Promise<void> | null,
+    saveStarted: null as (() => void) | null,
     session: { user: { id: 'user-1', email: 'import-task@example.com', role: 'user' }, expires: '2099-01-01' } as {
         user: { id: string; email: string; role: string };
         expires: string;
@@ -37,6 +38,8 @@ vi.mock('@/lib/question/question-save', async (importOriginal) => {
     return {
         ...original,
         saveQuestion: vi.fn(async (...[user, body, options]: Parameters<typeof original.saveQuestion>) => {
+            mocks.saveStarted?.();
+            mocks.saveStarted = null;
             if (mocks.saveGate) await mocks.saveGate;
             if (mocks.failNextSave) {
                 mocks.failNextSave = false;
@@ -128,6 +131,7 @@ beforeEach(async () => {
     mocks.failNextSave = false;
     mocks.crashAfterWrite = false;
     mocks.saveGate = null;
+    mocks.saveStarted = null;
     mocks.analyzeImage.mockReset();
     mocks.analyzeImage.mockResolvedValue(parsed());
     mocks.recognizeGrade.mockResolvedValue(null);
@@ -165,7 +169,8 @@ describe('识别导入任务', () => {
         const saved = await confirm(task.id, { questionText: '校对后的题目：求解 x + 2 = 5' });
         expect(saved.status).toBe(201);
         const body = await saved.json();
-        expect(body.importTask).toMatchObject({ status: 'saved', errorItemId: body.id, notebookName: '数学' });
+        expect(body.importTask).toMatchObject({ status: 'saved', errorItemId: body.id, notebookName: '数学', unread: false });
+        expect((await (await LIST()).json()).unreadCount).toBe(0);
         const item = await database.errorItem.findUniqueOrThrow({ where: { id: body.id } });
         expect(item).toMatchObject({ questionText: '校对后的题目：求解 x + 2 = 5', originalImageUrl: IMAGE, subjectId: 'math', userId: 'user-1', source: '期中数学试卷' });
 
@@ -373,6 +378,22 @@ describe('识别导入任务', () => {
         expect(await database.importTask.count()).toBe(0);
     });
 
+    it('保存中也能丢弃：任务删除后保存事务整笔回滚，不留下未关联的错题', async () => {
+        await database.user.update({ where: { id: 'user-1' }, data: { confirmBeforeImport: false } });
+        const gate = Promise.withResolvers<void>();
+        const started = Promise.withResolvers<void>();
+        mocks.saveGate = gate.promise;
+        mocks.saveStarted = started.resolve;
+        const { task } = await create();
+        await started.promise;
+        expect((await database.importTask.findUniqueOrThrow({ where: { id: task.id } })).status).toBe('saving');
+        expect((await DISCARD(json({}, 'DELETE'), params(task.id))).status).toBe(200);
+        expect(await database.importTask.count()).toBe(0);
+        gate.resolve();
+        await waitForImportTaskForTest(task.id);
+        expect(await database.errorItem.count()).toBe(0);
+    });
+
     it('并发确认时保存挂起：失败的抢占请求不会移除获胜者的执行登记，查询不会误判为中断', async () => {
         const { task } = await create();
         await waitForImportTaskForTest(task.id);
@@ -553,5 +574,32 @@ describe('识别导入任务', () => {
         // 额度按图片识别计 analyze
         expect(await database.aiUsage.count({ where: { userId: 'user-1', kind: 'analyze' } })).toBe(1);
         expect(await database.aiUsage.count({ where: { userId: 'user-1', kind: 'reanswer' } })).toBe(0);
+    });
+
+    it('待校对结果带有超过 2MB 的裁剪原配图 PNG 时仍可正常确认保存', async () => {
+        const figureImage = `data:image/png;base64,${'A'.repeat(2_500_000)}`;
+        mocks.analyzeImage.mockResolvedValueOnce({
+            questionText: '利用勾尺三等分角证明',
+            answerText: '见解析',
+            analysis: '由垂直平分线性质可得',
+            knowledgePoints: ['全等三角形'],
+            subject: '数学',
+            mistakeStatus: 'unknown',
+            wrongAnswerText: '',
+            mistakeAnalysis: '',
+            requiresImage: true,
+            hasFigure: true,
+            figureSvg: null,
+            figureImage,
+        });
+        const { task } = await create();
+        await waitForImportTaskForTest(task.id);
+
+        const saved = await confirm(task.id, { figureImage });
+        expect(saved.status).toBe(201);
+        const body = await saved.json();
+        const item = await database.errorItem.findUniqueOrThrow({ where: { id: body.id } });
+        expect(item.hasFigure).toBe(true);
+        expect(item.figureImage).toBe(figureImage);
     });
 });

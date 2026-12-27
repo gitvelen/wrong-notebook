@@ -111,10 +111,21 @@ jobs:
           npm --version
           tag=latest
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then tag=next; fi
-          # OIDC 换取令牌失败时 npm 只在 verbose 日志中说明原因，这里筛出认证相关的行
-          npm publish ./dist/wrong-notebook-*.tgz --access public --provenance --tag "$tag" --loglevel verbose 2>&1 \
-            | grep -viE '^npm (notice|verbose) +[0-9.]+[kMB]* ' \
-            | grep -iE 'oidc|trust|token|auth|provenance|publish|error|^\+ '
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          # 退出码只由 npm publish 自身决定；先完整落盘，避免 grep 管道吞掉 429/403/ECONNRESET 等错误或把成功误判为失败
+          set +e
+          npm publish ./dist/wrong-notebook-*.tgz --access public --provenance --tag "$tag" --loglevel verbose >"$log" 2>&1
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            # 成功时只展示认证与发布相关行；没有匹配也保持成功退出
+            grep -viE '^npm (notice|verbose) +[0-9.]+[kMB]* ' "$log" | grep -iE 'oidc|trust|token|auth|provenance|publish|^\+ ' || tail -n 20 "$log"
+          else
+            echo "npm publish 失败（退出码 $status），日志末尾："
+            grep -viE '^npm (notice|verbose) +[0-9.]+[kMB]* ' "$log" | tail -n 80
+            exit "$status"
+          fi
 
   desktop:
     name: Desktop (${{ matrix.name }})
@@ -161,15 +172,6 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "PACKAGE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           fi
-
-      # electron-builder 自带的 fpm 只有 x86_64 版本，arm64 上改用系统 fpm 生成 deb
-      - name: Install fpm (linux arm64)
-        if: matrix.name == 'linux-arm64'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ruby ruby-dev build-essential
-          sudo gem install --no-document fpm
-          echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
 
       - name: Cache Next.js and Electron binaries
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -302,12 +304,12 @@ jobs:
         include:
           - arch: x86
             os: ubuntu-24.04
-            fnpack: fnpack-1.2.1-linux-amd64
-            sha256: 72d2a4095da676b64510b023731a227b369d80f8079bc45ff8a2f802ec0480c1
+            fnpack: fnpack-1.3.4-linux-amd64
+            sha256: f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269
           - arch: arm
             os: ubuntu-24.04-arm
-            fnpack: fnpack-1.2.1-linux-arm64
-            sha256: aad9e16b101267d30017f39ab969e3c085fbce209716f8bd3b1e167eaf15e0cf
+            fnpack: fnpack-1.3.4-linux-arm
+            sha256: 443a8020576e415f753f1e9ef672ab168b00c9de8530f50d25fd8707797190ce
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -342,10 +344,62 @@ jobs:
 
       - run: npm ci --no-audit --no-fund
 
+      # 发布版必须使用飞牛开发者证书签名，否则无法上架应用市场
+      - name: Prepare fnOS signing cert
+        shell: bash
+        env:
+          FNOS_SIGN_KEY_BASE64: ${{ secrets.FNOS_SIGN_KEY_BASE64 }}
+          FNOS_SIGN_CERT_BASE64: ${{ secrets.FNOS_SIGN_CERT_BASE64 }}
+        run: |
+          if [ -n "$FNOS_SIGN_KEY_BASE64" ] && [ -n "$FNOS_SIGN_CERT_BASE64" ]; then
+            printf '%s' "$FNOS_SIGN_KEY_BASE64" | base64 -d > "$RUNNER_TEMP/fnos-developer.key"
+            printf '%s' "$FNOS_SIGN_CERT_BASE64" | base64 -d > "$RUNNER_TEMP/fnos-developer.crt"
+            chmod 600 "$RUNNER_TEMP/fnos-developer.key"
+            echo "FNOS_SIGN_KEY=$RUNNER_TEMP/fnos-developer.key" >> "$GITHUB_ENV"
+            echo "FNOS_SIGN_CERT=$RUNNER_TEMP/fnos-developer.crt" >> "$GITHUB_ENV"
+            echo "FNOS_SIGNED=true" >> "$GITHUB_ENV"
+          elif [ -n "$FNOS_SIGN_KEY_BASE64" ] || [ -n "$FNOS_SIGN_CERT_BASE64" ]; then
+            echo "::error::FNOS_SIGN_KEY_BASE64 与 FNOS_SIGN_CERT_BASE64 必须同时配置"
+            exit 1
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::未配置 FNOS_SIGN_KEY_BASE64 / FNOS_SIGN_CERT_BASE64，发布版 fpk 必须使用开发者证书签名，见 doc/INSTALL_PACKAGES.md"
+            exit 1
+          else
+            echo "::warning::未配置飞牛签名证书，生成未签名 fpk，仅供测试"
+            echo "FNOS_SIGNED=false" >> "$GITHUB_ENV"
+          fi
+
       - name: Build fpk
+        shell: bash
         run: |
           node scripts/package/build.mjs bundle
-          node scripts/package/build.mjs fnos --arch ${{ matrix.arch }}
+          if [ "${FNOS_SIGNED:-false}" = "true" ]; then
+            node scripts/package/build.mjs fnos --arch ${{ matrix.arch }}
+          else
+            node scripts/package/build.mjs fnos --arch ${{ matrix.arch }} --nosign
+          fi
+
+      - name: Verify fpk signature
+        if: env.FNOS_SIGNED == 'true'
+        shell: bash
+        run: |
+          shopt -s nullglob
+          fpks=(dist/WrongNotebook-FnOS-*.fpk)
+          if [ "${#fpks[@]}" -eq 0 ]; then
+            echo "::error::未找到生成的 fpk 安装包"
+            exit 1
+          fi
+          for fpk in "${fpks[@]}"; do
+            entries="$(tar -tzf "$fpk")"
+            grep -qx 'META-INF/signature.json' <<< "$entries" || { echo "::error::$fpk 缺少 META-INF/signature.json"; exit 1; }
+            grep -qx 'META-INF/developer.crt' <<< "$entries" || { echo "::error::$fpk 缺少 META-INF/developer.crt"; exit 1; }
+            echo "已验证签名文件：$fpk"
+          done
+
+      - name: Clean up signing key
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/fnos-developer.key" "$RUNNER_TEMP/fnos-developer.crt"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -625,4 +679,260 @@ jobs:
           # Release 通常已由 release.yml 创建；不存在时先创建
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 || \
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes ""
-          gh release upload "$GITHUB_REF_NAME" assets/* --clobber --repo "$GITHUB_REPOSITORY"
+          # 逐个上传并在遇到临时网络超时（如 HTTP 408）时重试
+          for file in assets/*; do
+            [ -f "$file" ] || continue
+            for attempt in 1 2 3; do
+              if gh release upload "$GITHUB_REF_NAME" "$file" --clobber --repo "$GITHUB_REPOSITORY"; then
+                break
+              fi
+              if [ "$attempt" = 3 ]; then
+                echo "上传失败：$file" >&2
+                exit 1
+              fi
+              echo "::warning::上传 $file 失败（第 ${attempt} 次），5 秒后重试"
+              sleep 5
+            done
+          done
+
+  homebrew:
+    name: Update Homebrew Tap
+    needs: [release]
+    # 仅正式版标签（不含 -）自动同步到 margrop/homebrew-tap；未配置 HOMEBREW_TAP_DEPLOY_KEY 时跳过而不阻断主发布
+    if: github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check Homebrew Tap deploy key
+        id: key-check
+        env:
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_DEPLOY_KEY" ]; then
+            echo "::warning::未配置 HOMEBREW_TAP_DEPLOY_KEY，跳过更新 margrop/homebrew-tap（见 doc/INSTALL_PACKAGES.md）"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.key-check.outputs.enabled == 'true'
+        with:
+          path: repo
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.key-check.outputs.enabled == 'true'
+        with:
+          repository: margrop/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.key-check.outputs.enabled == 'true'
+        with:
+          node-version: '24'
+
+      - name: Download release checksums and update Cask
+        if: steps.key-check.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern 'SHA256SUMS.txt' --dir .
+          node repo/scripts/package/homebrew-cask.mjs \
+            --version "$VERSION" \
+            --checksums SHA256SUMS.txt \
+            --output tap/Casks/wrong-notebook.rb
+
+      - name: Commit and push tap update
+        if: steps.key-check.outputs.enabled == 'true'
+        working-directory: tap
+        run: |
+          if git diff --quiet Casks/wrong-notebook.rb; then
+            echo "Homebrew Cask 无变化，跳过推送"
+            exit 0
+          fi
+          VERSION="${GITHUB_REF_NAME#v}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/wrong-notebook.rb
+          git commit -m "chore: 更新 wrong-notebook 至 v${VERSION}"
+          git push origin HEAD:main
+
+  scoop:
+    name: Update Scoop Bucket
+    needs: [release]
+    # 仅正式版标签（不含 -）自动同步到 margrop/scoop-bucket；未配置 SCOOP_BUCKET_DEPLOY_KEY 时跳过而不阻断主发布
+    if: github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check Scoop Bucket deploy key
+        id: key-check
+        env:
+          SCOOP_BUCKET_DEPLOY_KEY: ${{ secrets.SCOOP_BUCKET_DEPLOY_KEY }}
+        run: |
+          if [ -z "$SCOOP_BUCKET_DEPLOY_KEY" ]; then
+            echo "::warning::未配置 SCOOP_BUCKET_DEPLOY_KEY，跳过更新 margrop/scoop-bucket（见 doc/INSTALL_PACKAGES.md）"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.key-check.outputs.enabled == 'true'
+        with:
+          path: repo
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.key-check.outputs.enabled == 'true'
+        with:
+          repository: margrop/scoop-bucket
+          ssh-key: ${{ secrets.SCOOP_BUCKET_DEPLOY_KEY }}
+          path: bucket
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.key-check.outputs.enabled == 'true'
+        with:
+          node-version: '24'
+
+      - name: Download release checksums and update Scoop manifest
+        if: steps.key-check.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern 'SHA256SUMS.txt' --dir .
+          node repo/scripts/package/scoop-manifest.mjs \
+            --version "$VERSION" \
+            --checksums SHA256SUMS.txt \
+            --output bucket/bucket/wrong-notebook.json
+
+      - name: Commit and push bucket update
+        if: steps.key-check.outputs.enabled == 'true'
+        working-directory: bucket
+        run: |
+          if git diff --quiet bucket/wrong-notebook.json; then
+            echo "Scoop 清单无变化，跳过推送"
+            exit 0
+          fi
+          VERSION="${GITHUB_REF_NAME#v}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/wrong-notebook.json
+          git commit -m "chore: 更新 wrong-notebook 至 v${VERSION}"
+          git push origin HEAD:main
+
+  winget:
+    name: Update WinGet Package
+    needs: [release]
+    # 仅正式版标签（不含 -）向 microsoft/winget-pkgs 提升级 PR；未配置 WINGET_TOKEN 时跳过而不阻断主发布
+    if: github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check WinGet token
+        id: token-check
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -z "$WINGET_TOKEN" ]; then
+            echo "::warning::未配置 WINGET_TOKEN，跳过向 microsoft/winget-pkgs 提交更新（见 doc/INSTALL_PACKAGES.md）"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish to WinGet
+        if: steps.token-check.outputs.enabled == 'true'
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: margrop.WrongNotebook
+          installers-regex: 'WrongNotebook-Win-Setup-.*-x64\.exe$'
+          release-tag: ${{ github.ref_name }}
+          token: ${{ secrets.WINGET_TOKEN }}
+
+  apt:
+    name: Update APT Repository
+    needs: [release]
+    # 仅正式版标签（不含 -）更新官网仓库的 apt/ 索引并 GPG 签名；未配置密钥时跳过而不阻断主发布
+    if: github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check APT publishing secrets
+        id: secret-check
+        env:
+          APT_GPG_PRIVATE_KEY_BASE64: ${{ secrets.APT_GPG_PRIVATE_KEY_BASE64 }}
+          PAGES_DEPLOY_KEY: ${{ secrets.PAGES_DEPLOY_KEY }}
+        run: |
+          if [ -z "$APT_GPG_PRIVATE_KEY_BASE64" ] || [ -z "$PAGES_DEPLOY_KEY" ]; then
+            echo "::warning::未配置 APT_GPG_PRIVATE_KEY_BASE64 或 PAGES_DEPLOY_KEY，跳过更新 APT 源（见 doc/INSTALL_PACKAGES.md）"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.secret-check.outputs.enabled == 'true'
+        with:
+          path: repo
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.secret-check.outputs.enabled == 'true'
+        with:
+          repository: margrop/wrong-notebook-github-pages
+          ssh-key: ${{ secrets.PAGES_DEPLOY_KEY }}
+          path: pages
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.secret-check.outputs.enabled == 'true'
+        with:
+          node-version: '24'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.secret-check.outputs.enabled == 'true'
+        with:
+          path: debs
+          pattern: package-desktop-linux-*
+          merge-multiple: true
+
+      - name: Generate and sign APT index
+        if: steps.secret-check.outputs.enabled == 'true'
+        env:
+          APT_GPG_PRIVATE_KEY_BASE64: ${{ secrets.APT_GPG_PRIVATE_KEY_BASE64 }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          node repo/scripts/package/apt-repo.mjs \
+            --amd64-deb "debs/WrongNotebook-Linux-${VERSION}-amd64.deb" \
+            --arm64-deb "debs/WrongNotebook-Linux-${VERSION}-arm64.deb" \
+            --output-dir pages/apt
+
+          GNUPGHOME="$(mktemp -d)"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          chmod 700 "$GNUPGHOME"
+          export GNUPGHOME
+          echo "$APT_GPG_PRIVATE_KEY_BASE64" | base64 -d | gpg --batch --import
+          KEY_FPR="$(gpg --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }')"
+          gpg --batch --yes --digest-algo SHA256 -abs -u "$KEY_FPR" -o pages/apt/dists/stable/Release.gpg pages/apt/dists/stable/Release
+          gpg --batch --yes --digest-algo SHA256 --clearsign -u "$KEY_FPR" -o pages/apt/dists/stable/InRelease pages/apt/dists/stable/Release
+          gpg --verify pages/apt/dists/stable/InRelease
+
+      - name: Commit and push APT repository update
+        if: steps.secret-check.outputs.enabled == 'true'
+        working-directory: pages
+        run: |
+          if git diff --quiet apt/; then
+            echo "APT 索引无变化，跳过推送"
+            exit 0
+          fi
+          VERSION="${GITHUB_REF_NAME#v}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apt/
+          git commit -m "chore(apt): 更新 APT 源至 v${VERSION}"
+          git push origin HEAD:main

@@ -2,12 +2,15 @@ import "server-only";
 
 import { getAppVersion } from "@/lib/app-version";
 import { getAppConfig, updateAppConfig } from "@/lib/config";
+import { isProviderConfigured } from "@/lib/ai/routing";
+import { readMiniMaxCodeState } from "@/lib/minimax-code/store";
 import { createLogger } from "@/lib/logger";
 import { prisma } from "@/lib/prisma";
+import { runSerializedBatchTransaction } from "@/lib/db-write-queue";
 import { MAX_BATCH_ITEMS, utcDay } from "@/lib/telemetry/ingest-contract";
 import { TELEMETRY_PLATFORMS, TELEMETRY_SCHEMA_VERSION } from "@/lib/telemetry/schema";
 import { OUTBOX_MAX_AGE_DAYS, recordEvent } from "@/lib/telemetry/server";
-import { getTelemetryState } from "@/lib/telemetry/state";
+import { getTelemetryState, isValidTelemetryEndpoint } from "@/lib/telemetry/state";
 import type { TelemetryPlatform } from "@/lib/telemetry/schema";
 
 /**
@@ -57,23 +60,13 @@ export function telemetryPlatform(): TelemetryPlatform {
 }
 
 /** 当前 AI 服务商是否已配置（只看是否填了 Key 或完成登录，不外发任何配置内容） */
-function isAiConfigured(): boolean {
+export function isAiConfigured(): boolean {
     const config = getAppConfig();
-    switch (config.aiProvider) {
-        case "openai":
-            return !!config.openai?.instances?.some((instance) => instance.id === config.openai?.activeInstanceId && instance.apiKey);
-        case "gemini":
-            return !!config.gemini?.apiKey;
-        case "azure":
-            return !!config.azure?.apiKey && !!config.azure?.endpoint;
-        case "anthropic":
-            return !!config.anthropic?.apiKey;
-        case "minimax-code":
-        case "minimax-code-global":
-            return true;
-        default:
-            return !!config[config.aiProvider]?.apiKey;
+    if (config.aiProvider === "minimax-code" || config.aiProvider === "minimax-code-global") {
+        const site = config.aiProvider === "minimax-code-global" ? "global" : "cn";
+        return Boolean(readMiniMaxCodeState(site).account?.accessToken);
     }
+    return isProviderConfigured(config, config.aiProvider);
 }
 
 /** 每个 UTC 日第一次外发前写一条 instance_alive（用于统计日活实例，不需要实例 ID） */
@@ -128,7 +121,7 @@ async function loadBatch(now: Date): Promise<OutboxRecord[]> {
 /** 发送成功：本地记录标记为已发，只为外发保存的记录直接删除 */
 async function markSent(records: OutboxRecord[], now: Date): Promise<void> {
     const ids = (kind: OutboxRecord["kind"], local: boolean) => records.filter((r) => r.kind === kind && r.local === local).map((r) => r.id);
-    await prisma.$transaction([
+    await runSerializedBatchTransaction(() => [
         prisma.telemetryEvent.updateMany({ where: { id: { in: ids("event", true) } }, data: { forwardedAt: now } }),
         prisma.telemetryEvent.deleteMany({ where: { id: { in: ids("event", false) } } }),
         prisma.telemetryError.updateMany({ where: { id: { in: ids("error", true) } }, data: { forwardedAt: now } }),
@@ -181,9 +174,15 @@ export async function flushOutbox(options: { now?: Date; force?: boolean; fetchI
         const records = await loadBatch(now);
         if (records.length === 0) return { sent: 0, status: "empty" };
 
+        if (!state.endpoint || !isValidTelemetryEndpoint(state.endpoint)) {
+            logger.warn("Telemetry endpoint rejected by validation");
+            return { sent: 0, status: "failed" };
+        }
+        const targetUrl = new URL(state.endpoint);
+
         let response: Response;
         try {
-            response = await doFetch(state.endpoint, {
+            response = await doFetch(targetUrl.toString(), {
                 method: "POST",
                 headers: { "Content-Type": "application/json", "User-Agent": `wrong-notebook/${getAppVersion()}` },
                 body: JSON.stringify({

@@ -1,3 +1,5 @@
+import "server-only";
+
 /**
  * MiniMax Code 每日签到（中国站与国际站分别进行）：领取签到积分，并记录最近一次结果。
  * 服务启动后每小时检查一次，当天（北京时间）尚未成功签到时自动签到；失败的签到在下一次检查时重试。
@@ -32,17 +34,25 @@ export function shouldAutoCheckin(state: MiniMaxCodeState, autoCheckin: boolean 
     return !last || last.date !== checkinDate(now) || last.status === 'failed';
 }
 
-/** 签到一次：今天已签到时只记录状态，不重复领取 */
+/** 签到一次：今天已签到时只记录状态，不重复领取；领取后复核服务端状态，防止静默假成功 */
 export async function runCheckin(trigger: MiniMaxCodeCheckinRecord['trigger'], site: MiniMaxCodeSite = 'cn'): Promise<MiniMaxCodeCheckinRecord> {
     const now = new Date();
     let record: MiniMaxCodeCheckinRecord;
+    let serverConfirmedUnchecked = false;
     try {
         const result = await withAccessToken(site, async (token) => {
             const today = await fetchCheckinStatus(site, token);
             if (today?.checkedToday) {
                 return { status: 'already' as const, points: today.points + today.bonusPoints, streakDays: today.streakDays };
             }
-            return claimCheckin(site, token, today);
+            const claimed = await claimCheckin(site, token, today);
+            // 服务端对非预期请求可能返回合成成功响应而不实际入账，领取后必须复查服务端状态
+            const verified = await fetchCheckinStatus(site, token);
+            if (verified ? !verified.checkedToday : Boolean(today)) {
+                serverConfirmedUnchecked = true;
+                throw new Error('MiniMax Code check-in was not confirmed by server status');
+            }
+            return claimed;
         });
         record = { date: checkinDate(now), trigger, at: now.toISOString(), ...result };
         logger.info({ site, trigger, status: record.status, points: record.points, streakDays: record.streakDays }, 'MiniMax Code check-in finished');
@@ -51,10 +61,10 @@ export async function runCheckin(trigger: MiniMaxCodeCheckinRecord['trigger'], s
         record = { date: checkinDate(now), status: 'failed', trigger, error: message, at: now.toISOString() };
         logger.warn({ site, trigger, error: message }, 'MiniMax Code check-in failed');
     }
-    // 今天已有成功记录时，失败的重试不覆盖它
+    // 今天已有成功记录时，网络等临时失败的重试不覆盖它；但若服务端明确返回未签到，需覆盖过时的假成功缓存
     updateMiniMaxCodeState((state) => {
         const last = state.lastCheckin;
-        const keep = record.status === 'failed' && last?.date === record.date && last.status !== 'failed';
+        const keep = !serverConfirmedUnchecked && record.status === 'failed' && last?.date === record.date && last.status !== 'failed';
         return keep ? state : { ...state, lastCheckin: record };
     }, site);
     return record;

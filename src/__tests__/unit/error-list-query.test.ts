@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { masteryStatusWhere } from '@/lib/mastery-status';
 import type { Prisma } from '@prisma/client';
 import {
     parseErrorListQueryParams,
@@ -20,8 +21,8 @@ function makeDeps(overrides: {
 } {
     const findFirst = vi.fn().mockResolvedValue(overrides.findFirstResult ?? null);
     const findMany = vi.fn().mockImplementation(
-        ({ where }: { where: { parentId: string } }) =>
-            Promise.resolve(overrides.childrenMap?.[where.parentId] ?? [])
+        ({ where }: { where: { parentId: { in: string[] } } }) =>
+            Promise.resolve((where.parentId.in ?? []).flatMap((id) => overrides.childrenMap?.[id] ?? []))
     );
     return { knowledgeTag: { findFirst, findMany }, findFirst, findMany };
 }
@@ -121,10 +122,18 @@ describe('parseErrorListQueryParams', () => {
 // ─── buildErrorListWhere ────────────────────────────────────────────────────
 
 describe('buildErrorListWhere', () => {
-    it('无筛选条件时仅返回 userId', async () => {
+    it('无筛选条件时只兜底无错题本的自己的题', async () => {
         const deps = makeDeps();
         const where = await buildErrorListWhere(baseParams, 'u1', 50, deps);
-        expect(where).toEqual({ userId: 'u1' });
+        expect(where).toEqual({ userId: 'u1', subjectId: null });
+    });
+
+    it('有可访问错题本时聚合错题本题目，创建者分支不含他人错题本中的题', async () => {
+        const deps = makeDeps();
+        const where = await buildErrorListWhere(baseParams, 'u1', 50, deps, ['n1', 'n2']);
+        expect(where).toEqual({
+            OR: [{ userId: 'u1', subjectId: null }, { subjectId: { in: ['n1', 'n2'] } }],
+        });
     });
 
     it('按学科筛选', async () => {
@@ -166,12 +175,9 @@ describe('buildErrorListWhere', () => {
     });
 
     it.each([
-        ['new', { practiceRecords: { none: { result: { not: null } } } }],
-        ['reviewing', {
-            practiceRecords: { some: { result: { not: null } } },
-            OR: [{ masteryProbability: null }, { masteryProbability: { lt: 0.5 } }],
-        }],
-        ['mastered', { practiceRecords: { some: { result: { not: null } } }, masteryProbability: { gte: 0.5 } }],
+        ['new', masteryStatusWhere('new', 50)],
+        ['reviewing', masteryStatusWhere('reviewing', 50)],
+        ['mastered', masteryStatusWhere('mastered', 50)],
     ] as const)('按复习状态 %s 筛选', async (status, condition) => {
         const deps = makeDeps();
         const where = await buildErrorListWhere(
@@ -185,9 +191,7 @@ describe('buildErrorListWhere', () => {
         const where = await buildErrorListWhere(
             { ...baseParams, mastery: 'mastered' }, 'u1', 80, deps
         );
-        expect(where.AND).toEqual([
-            { practiceRecords: { some: { result: { not: null } } }, masteryProbability: { gte: 0.8 } },
-        ]);
+        expect(where.AND).toEqual([masteryStatusWhere('mastered', 80)]);
     });
 
     it('timeRange=week 时 createdAt >= 七天前', async () => {
@@ -250,6 +254,29 @@ describe('buildErrorListWhere', () => {
             { ...baseParams, chapter: '章' }, 'u1', 50, deps
         );
         expect(where.tags).toEqual({ some: { id: { in: ['a', 'b', 'c'] } } });
+    });
+
+    it('chapter 筛选：查询次数按树深度而非节点数增长', async () => {
+        const deps = makeDeps({
+            findFirstResult: { id: 'a' },
+            childrenMap: {
+                a: [{ id: 'b1' }, { id: 'b2' }],
+                b1: [{ id: 'c1' }],
+                b2: [{ id: 'c2' }],
+                c1: [{ id: 'd1' }],
+                c2: [{ id: 'd2' }],
+            },
+        });
+        const where = await buildErrorListWhere(
+            { ...baseParams, chapter: '章' }, 'u1', 50, deps
+        );
+
+        // 根 + 3 层后代 = 4 层，每层一次批量查询；共 7 个后代节点
+        expect(where.tags).toEqual({ some: { id: { in: ['a', 'b1', 'b2', 'c1', 'c2', 'd1', 'd2'] } } });
+        expect(deps.findMany).toHaveBeenCalledTimes(4);
+        for (const call of deps.findMany.mock.calls) {
+            expect(call[0].where.parentId.in).toBeInstanceOf(Array);
+        }
     });
 
     it('tag 筛选（无 chapter）：标签关系 + 旧 knowledgePoints 字段 OR 匹配', async () => {
@@ -336,7 +363,7 @@ describe('buildErrorListWhere', () => {
         const where = await buildErrorListWhere(
             { ...baseParams, questionTypes: [] }, 'u1', 50, deps
         );
-        expect(where).toEqual({ userId: 'u1' });
+        expect(where).toEqual({ userId: 'u1', subjectId: null });
     });
 
     it('questionTypes 与其他 AND 条件共存', async () => {
@@ -358,7 +385,7 @@ describe('buildErrorListWhere', () => {
         const and = where.AND as Prisma.ErrorItemWhereInput[];
         expect(and).toHaveLength(2);
         expect(and[0].OR).toBeDefined(); // query
-        expect(and[1].practiceRecords).toBeDefined(); // mastery
+        expect(and[1]).toEqual(masteryStatusWhere('new', 50)); // mastery
     });
 
     it('组合：subjectId + tag + paperLevel + timeRange', async () => {

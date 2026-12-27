@@ -284,7 +284,7 @@ type SaveOutcome =
  * 把任务结果写入错题（任务须已被本进程抢占为 saving）。成功时标记 saved 并清空图片；
  * 失败时：自动入库任务标记 failed（保留结果，可重试保存），校对任务退回 review（保留草稿）。
  */
-async function saveTask(task: ImportTask, user: User, input: unknown): Promise<SaveOutcome> {
+async function saveTask(task: ImportTask, user: User, input: unknown, options: { markRead?: boolean } = {}): Promise<SaveOutcome> {
     const started = Date.now();
     const parsed = importSchema.safeParse(input);
     const result: SaveQuestionResult = parsed.success
@@ -292,11 +292,12 @@ async function saveTask(task: ImportTask, user: User, input: unknown): Promise<S
             origin: 'import-task',
             // 与错题写入同一事务：任务已不在保存中（被丢弃或判为中断）时整笔回滚，不留下未关联的错题
             afterWrite: async (tx, saved) => {
+                const now = new Date();
                 const linked = await tx.importTask.updateMany({
                     where: { id: task.id, status: 'saving' },
                     data: {
                         status: 'saved', errorItemId: saved.id, duplicate: saved.duplicate, error: null,
-                        imageData: '', finishedAt: new Date(), readAt: null,
+                        imageData: '', finishedAt: now, readAt: options.markRead ? now : null,
                         // 入库后识别结果只用于列表摘要：去掉配图，任务记录长期保留
                         result: stripTaskFigures(task.result),
                         timings: mergeTimings(task.timings, { server: { save: Date.now() - started } }),
@@ -336,11 +337,15 @@ async function saveTask(task: ImportTask, user: User, input: unknown): Promise<S
 
 /** 自动入库：用识别结果直接保存 */
 function autoSavePayload(task: ImportTask, result: ParsedQuestion) {
+    const explicitGradeSemester = task.batchId && !task.inputText && result.gradeSemester?.trim()
+        ? result.gradeSemester.trim()
+        : undefined;
     return parsedQuestionToSavePayload(result, {
         subjectId: task.targetSubjectId,
         imageUrl: task.imageData,
         source: task.source ?? null,
         paperLevel: task.paperLevel,
+        gradeSemester: explicitGradeSemester,
     });
 }
 
@@ -507,12 +512,27 @@ async function executeTask(id: string): Promise<void> {
 
 type CreateResult = { response: NextResponse } | { task: ImportTaskDetail; created: boolean };
 
-/** 创建任务并安排后台识别；同一幂等键重复提交时返回已有任务 */
-export async function createImportTask(user: User, raw: unknown, measured: { receiveMs?: number } = {}): Promise<CreateResult> {
-    const parsed = createImportTaskSchema.safeParse(raw);
-    if (!parsed.success) return { response: validationError('IMPORT_TASK_INVALID_INPUT', parsed.error.issues) };
-    const input = parsed.data;
+/** 图片或文字识别任务的共同入参：两者必有一项，图片优先按图片识别 */
+interface PendingImportTaskInput {
+    clientRequestId: string;
+    imageBase64?: string;
+    inputText?: string;
+    language: 'zh' | 'en';
+    subjectId?: string | null;
+    targetSubjectId?: string | null;
+    paperLevel?: string | null;
+    source?: string | null;
+    mode?: 'auto';
+    imageInfo?: unknown;
+    clientTimings?: Record<string, number | undefined>;
+}
 
+/** 创建任务并安排后台识别；同一幂等键重复提交时返回已有任务 */
+async function createPendingImportTask(
+    user: User,
+    input: PendingImportTaskInput,
+    measured: { receiveMs?: number } = {},
+): Promise<CreateResult> {
     const existing = await prisma.importTask.findUnique({
         where: { userId_clientRequestId: { userId: user.id, clientRequestId: input.clientRequestId } },
         include: withItem,
@@ -540,7 +560,8 @@ export async function createImportTask(user: User, raw: unknown, measured: { rec
                 subjectId: input.subjectId || null,
                 targetSubjectId: input.targetSubjectId || null,
                 paperLevel: input.paperLevel || null,
-                imageData: input.imageBase64,
+                imageData: input.imageBase64 ?? '',
+                inputText: input.inputText ?? null,
                 source: input.source?.trim() || null,
                 imageInfo: input.imageInfo ? JSON.stringify(input.imageInfo) : null,
                 timings: JSON.stringify({
@@ -566,7 +587,7 @@ export async function createImportTask(user: User, raw: unknown, measured: { rec
     }
 
     // 只有创建成功的请求计一次额度；超出额度时任务标记失败，可次日重试或丢弃
-    const limited = await serializeWrite(() => consumeAiQuota(user, 'analyze'));
+    const limited = await serializeWrite(() => consumeAiQuota(user, quotaKindOf({ inputText: input.inputText ?? null, imageData: input.imageBase64 ?? '' })));
     if (limited) {
         release();
         await markFailed(id, 'analyzing', await quotaRejectionCode(limited));
@@ -576,6 +597,33 @@ export async function createImportTask(user: User, raw: unknown, measured: { rec
     logger.info({ taskId: id, mode, imageInfo: input.imageInfo, clientTimings: input.clientTimings }, 'Import task created');
     schedule(id, release, () => execute(id));
     return { task: toDetail(task), created: true };
+}
+
+/** 创建图片识别任务并安排后台识别；同一幂等键重复提交时返回已有任务 */
+export async function createImportTask(user: User, raw: unknown, measured: { receiveMs?: number } = {}): Promise<CreateResult> {
+    const parsed = createImportTaskSchema.safeParse(raw);
+    if (!parsed.success) return { response: validationError('IMPORT_TASK_INVALID_INPUT', parsed.error.issues) };
+    return createPendingImportTask(user, parsed.data, measured);
+}
+
+export const createTextImportTaskSchema = z.object({
+    clientRequestId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/),
+    questionText: z.string().trim().min(1).max(20000),
+    language: z.enum(['zh', 'en']).default('zh'),
+    subjectId: z.string().max(100).nullish(),
+    targetSubjectId: z.string().max(100).nullish(),
+    paperLevel: z.string().max(MAX_PAPER_LEVEL_LENGTH).nullish(),
+    source: z.string().trim().max(200).nullish(),
+    /** 文字任务默认按账号「导入前人工确认」决定校对或直接入库 */
+    mode: z.literal('auto').optional(),
+});
+
+/** 创建文字识别任务并安排后台识别；同一幂等键重复提交时返回已有任务 */
+export async function createTextImportTask(user: User, raw: unknown, measured: { receiveMs?: number } = {}): Promise<CreateResult> {
+    const parsed = createTextImportTaskSchema.safeParse(raw);
+    if (!parsed.success) return { response: validationError('IMPORT_TASK_INVALID_INPUT', parsed.error.issues) };
+    const { questionText, ...rest } = parsed.data;
+    return createPendingImportTask(user, { ...rest, inputText: questionText }, measured);
 }
 
 /** 当前用户的任务：执行中、待校对、失败的全部返回，已保存的返回最近若干条 */
@@ -646,8 +694,8 @@ export async function getImportTaskFigureSource(user: Pick<User, 'id'>, id: stri
 export async function updateImportTaskFigure(
     userId: string,
     id: string,
-    figure: { hasFigure: boolean; figureSvg: string | null },
-): Promise<{ hasFigure: boolean; figureSvg: string | null } | null> {
+    figure: { hasFigure: boolean; figureSvg: string | null; figureImage?: string | null },
+): Promise<{ hasFigure: boolean; figureSvg: string | null; figureImage?: string | null } | null> {
     return serializeWrite(async () => {
         const task = await prisma.importTask.findFirst({
             where: { id, userId, status: 'review' },
@@ -655,11 +703,22 @@ export async function updateImportTaskFigure(
         });
         if (!task) return null;
         const result = parseJson<Record<string, unknown>>(task.result, {});
+        const nextFigure: { hasFigure: boolean; figureSvg: string | null; figureImage?: string | null } = figure.hasFigure
+            ? {
+                hasFigure: true,
+                figureSvg: figure.figureSvg,
+                ...(figure.figureImage !== undefined ? { figureImage: figure.figureImage } : {}),
+            }
+            : {
+                hasFigure: false,
+                figureSvg: null,
+                figureImage: null,
+            };
         const updated = await prisma.importTask.updateMany({
             where: { id, userId, status: 'review' },
-            data: { result: JSON.stringify({ ...result, hasFigure: figure.hasFigure, figureSvg: figure.figureSvg }) },
+            data: { result: JSON.stringify({ ...result, ...nextFigure }) },
         });
-        return updated.count > 0 ? figure : null;
+        return updated.count > 0 ? nextFigure : null;
     });
 }
 
@@ -671,22 +730,23 @@ export async function markImportTaskRead(user: Pick<User, 'id'>, id: string): Pr
 }
 
 /**
- * 丢弃任务；正在保存时不允许，避免已入库的结果失去记录。
- * 批内已经没有任务的批次一并删除（与到期处理空批次的规则一致）；已入库的错题不受影响。
+ * 丢弃任务：任意状态均可丢弃（含识别中与保存中）。删除保存中的任务时，
+ * 尚未完成关联写入的保存事务找不到任务即整笔回滚；已提交的保存仍保留其错题。
+ * 批内已经没有任务的批次一并删除（与到期处理空批次的规则一致）。
  */
 export async function discardImportTask(user: Pick<User, 'id'>, id: string): Promise<NextResponse> {
     const task = await findOwnTask(user, id);
     if (!task) return notFound('IMPORT_TASK_NOT_FOUND');
     // 删任务与删空批次在同一事务里：并发丢弃批内最后两题时，批次不会被漏删
     const result = await runSerializedTransaction(async (tx) => {
-        const deleted = await tx.importTask.deleteMany({ where: { id, userId: user.id, status: { not: 'saving' } } });
+        const deleted = await tx.importTask.deleteMany({ where: { id, userId: user.id } });
         if (deleted.count === 0) return null;
         const batch = task.batchId
             ? await tx.importBatch.deleteMany({ where: { id: task.batchId, userId: user.id, status: 'started', tasks: { none: {} } } })
             : { count: 0 };
         return { batchDeleted: batch.count > 0 };
     });
-    if (!result) return createErrorResponse('IMPORT_TASK_BUSY', 409, ErrorCode.CONFLICT);
+    if (!result) return notFound('IMPORT_TASK_NOT_FOUND');
     return NextResponse.json({ success: true, ...result });
 }
 
@@ -721,7 +781,7 @@ export async function confirmImportTask(user: User, id: string, raw: unknown): P
         return current ? busyOrDone(current) : notFound('IMPORT_TASK_NOT_FOUND');
     }
     try {
-        const outcome = await saveTask(task, user, { ...parsed.data, source: parsed.data.source ?? task.source, subjectId, originalImageUrl: task.imageData });
+        const outcome = await saveTask(task, user, { ...parsed.data, source: parsed.data.source ?? task.source, subjectId, originalImageUrl: task.imageData }, { markRead: true });
         if (!outcome.ok) return questionSaveFailureToResponse(outcome.failure);
         const saved = await prisma.importTask.findUniqueOrThrow({ where: { id }, include: withItem });
         return NextResponse.json({ ...outcome.body, importTask: toSummary(saved) }, { status: outcome.status });

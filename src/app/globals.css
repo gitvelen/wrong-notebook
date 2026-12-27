@@ -141,6 +141,18 @@
     @apply bg-background text-foreground;
     -webkit-tap-highlight-color: transparent;
   }
+
+  /* 弹窗默认限制在可视高度内并可滚动；优先动态视口，旧内核回退静态视口 */
+  .dialog-viewport-limit {
+    max-height: 90vh;
+    overflow-y: auto;
+  }
+
+  @supports (height: 90dvh) {
+    .dialog-viewport-limit {
+      max-height: 90dvh;
+    }
+  }
 }
 
 /* 移动端底部导航与系统安全区之间的留白 */
@@ -157,7 +169,7 @@
 @media print {
   @page {
     size: A4;
-    margin: 2cm;
+    margin: 1.5cm;
   }
 
   :root,
@@ -216,4 +228,10 @@
   [class*="scale-"] {
     transform: translate(var(--tw-translate-x, 0), var(--tw-translate-y, 0)) scale(var(--tw-scale-x, 1), var(--tw-scale-y, 1));
   }
+}
+
+/* 大页错题列表分段渲染：屏幕外卡片跳过布局与绘制，进入视口后再渲染 */
+.error-list-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
 }

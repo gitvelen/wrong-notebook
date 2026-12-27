@@ -6,7 +6,7 @@ async function login(page: Page) {
     await page.getByLabel(/邮箱|Email/).fill('admin@localhost');
     await page.getByLabel(/^密码$|^Password$/).fill(ADMIN_PASSWORD);
     await page.getByRole('button', { name: /登录|Login/ }).click();
-    await page.waitForURL('**/', { timeout: 15000 });
+    await page.waitForURL('**/admin', { timeout: 15000 });
 }
 
 test('知识点页签按标签计数，打印预览显示所选错题本的题目和答案', async ({ page }) => {
@@ -70,7 +70,8 @@ test('知识点页签按标签计数，打印预览显示所选错题本的题�
         await page.goto(`/print-preview?subjectId=${notebook.id}`);
         await expect(page.getByRole('heading', { name: '打印预览' }).or(page.getByText('打印预览').first())).toBeVisible({ timeout: 15000 });
         for (let i = 1; i <= 3; i++) {
-            await expect(page.getByText(`细胞题 ${i}-${suffix}`)).toBeVisible();
+            // 文字模式默认开启，预览区与选题列表都会出现题干，取首个匹配即可
+            await expect(page.getByText(`细胞题 ${i}-${suffix}`).first()).toBeVisible();
         }
         // 默认只打印题目，勾选后才显示答案；取消勾选题目后不打印该题
         await expect(page.getByText(`答案 1-${suffix}`)).not.toBeVisible();
@@ -114,4 +115,85 @@ test('知识点页签按标签计数，打印预览显示所选错题本的题�
         }
         expect((await page.request.delete(`/api/notebooks/${notebook.id}`)).ok()).toBeTruthy();
     }
+});
+
+test('薄弱知识点可切换按小问口径，只统计该问作答证据', async ({ page }) => {
+    test.setTimeout(90000);
+    await login(page);
+
+    const suffix = Date.now() % 100000;
+    const notebookRes = await page.request.post('/api/notebooks', {
+        data: { name: `小问统计测试-${suffix}`, stage: 'junior_high', subjectKey: 'math' },
+    });
+    expect(notebookRes.ok()).toBeTruthy();
+    const notebook = await notebookRes.json();
+
+    let itemId: string | null = null;
+    try {
+        const itemRes = await page.request.post('/api/error-items', {
+            data: {
+                subjectId: notebook.id,
+                questionText: `（1）作轴对称图形；（2）求 PA+PB 最小 ${suffix}`,
+                answerText: '图略；P 点',
+                analysis: '解析',
+                knowledgePoints: [],
+                subQuestions: [
+                    { index: 1, stem: '作轴对称图形', answer: '图略', tags: ['轴对称'] },
+                    { index: 2, stem: '求 PA+PB 最小', answer: 'P 点', tags: ['将军饮马'] },
+                ],
+            },
+        });
+        expect(itemRes.ok()).toBeTruthy();
+        const item = await itemRes.json();
+        itemId = item.id;
+
+        const recordRes = await page.request.post('/api/practice/record', {
+            data: {
+                errorItemId: item.id,
+                difficulty: 'medium',
+                source: 'manual',
+                subResults: [
+                    { index: 1, result: 'correct' },
+                    { index: 2, result: 'wrong' },
+                ],
+            },
+        });
+        expect(recordRes.ok()).toBeTruthy();
+
+        await page.goto('/stats?tab=wrong');
+        await expect(page.getByText('薄弱知识点')).toBeVisible({ timeout: 15000 });
+        await page.getByRole('button', { name: '按小问', exact: true }).click();
+
+        // 第 1 问做对：轴对称不应算薄弱；第 2 问做错：将军饮马计入
+        await expect(page.getByText('将军饮马', { exact: true })).toBeVisible({ timeout: 15000 });
+        await expect(page.getByText('轴对称', { exact: true })).toHaveCount(0);
+    } finally {
+        if (itemId) expect((await page.request.delete(`/api/error-items/${itemId}/delete`)).ok()).toBeTruthy();
+        expect((await page.request.delete(`/api/notebooks/${notebook.id}`)).ok()).toBeTruthy();
+    }
+});
+
+test.describe('手机学习日历', () => {
+    test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+    test('点击热力图方格显示当天录题与练习数', async ({ page, scenario }) => {
+        await scenario.login(page);
+        const item = await scenario.item('A');
+        const recordRes = await page.request.post('/api/practice/record', {
+            data: { errorItemId: item.id, difficulty: 'medium', source: 'manual', result: 'wrong' },
+        });
+        expect(recordRes.ok()).toBeTruthy();
+
+        await page.goto('/stats?tab=practice');
+        await expect(page.getByText('学习日历', { exact: true })).toBeVisible({ timeout: 15000 });
+        // 今天至少录入 1 题、练习 1 次；选最近一个匹配的方格（最新一周在右侧）
+        const cell = page.getByRole('button', { name: /录入 1 题，练习 1 次/ }).last();
+        await expect(cell).toBeVisible();
+        await cell.click();
+        await expect(cell).toHaveAttribute('aria-pressed', 'true');
+        const detail = page.getByTestId('heatmap-day-detail');
+        await expect(detail).toHaveText(/录入 1 题，练习 1 次/);
+        await cell.click();
+        await expect(detail).toHaveCount(0);
+    });
 });

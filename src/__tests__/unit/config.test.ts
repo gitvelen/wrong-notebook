@@ -5,10 +5,11 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
+import { MAX_CONFIG_RENAME_RETRIES } from '@/lib/config/store';
 
 // Mock fs module
 vi.mock('fs', () => {
-    const mocked = { readFileSync: vi.fn(), writeFileSync: vi.fn(), renameSync: vi.fn(), mkdirSync: vi.fn(), chmodSync: vi.fn() };
+    const mocked = { readFileSync: vi.fn(), writeFileSync: vi.fn(), renameSync: vi.fn(), mkdirSync: vi.fn(), chmodSync: vi.fn(), rmSync: vi.fn() };
     return { default: mocked, ...mocked };
 });
 
@@ -221,8 +222,8 @@ describe('config module', () => {
             const { getAppConfig } = await import('@/lib/config');
             const config = getAppConfig();
 
-            expect(config.openai?.instances?.[0]?.model).toBe('gpt-6.1-sol');
-            expect(config.gemini?.model).toBe('gemini-2.5-flash');
+            expect(config.openai?.instances?.[0]?.model).toBe('gpt-6.2-sol');
+            expect(config.gemini?.model).toBe('gemini-4-hydrogen');
         });
 
         it('国产大模型渠道读取 <PREFIX>_API_KEY / _BASE_URL / _MODEL 环境变量', async () => {
@@ -275,7 +276,7 @@ describe('config module', () => {
             updateAppConfig({ aiProvider: 'openai' });
 
             const tmp = vi.mocked(fs.writeFileSync).mock.calls[0][0] as string;
-            expect(tmp).toMatch(/app-config\.json\.\d+\.tmp$/);
+            expect(tmp).toMatch(/app-config\.json\.\d+\.[0-9a-f-]{36}\.tmp$/);
             expect(fs.renameSync).toHaveBeenCalledWith(tmp, expect.stringMatching(/app-config\.json$/));
             expect(fs.chmodSync).toHaveBeenCalledWith(tmp, 0o600);
             expect(fs.chmodSync).toHaveBeenCalledWith(expect.stringMatching(/config$/), 0o700);
@@ -336,6 +337,53 @@ describe('config module', () => {
             expect(result.prompts?.analyze).toBe('自定义提示词');
         });
 
+        it('应该保存并读取渠道分工的模型覆盖配置 (#310)', async () => {
+            mockNoConfigFile();
+            vi.mocked(fs.writeFileSync).mockImplementation(() => { });
+
+            const { updateAppConfig, getAppConfig } = await import('@/lib/config');
+            const saved = updateAppConfig({
+                aiProvider: 'siliconflow',
+                routing: {
+                    vision: '',
+                    visionModel: 'Qwen/Qwen3-VL-8B-Instruct',
+                    text: '',
+                    textModel: 'THUDM/GLM-Z1-9B-0414',
+                    fallback: 'deepseek',
+                    fallbackModel: 'deepseek-reasoner',
+                },
+            });
+
+            expect(saved.routing).toEqual({
+                vision: '',
+                visionModel: 'Qwen/Qwen3-VL-8B-Instruct',
+                text: '',
+                textModel: 'THUDM/GLM-Z1-9B-0414',
+                fallback: 'deepseek',
+                fallbackModel: 'deepseek-reasoner',
+            });
+
+            const writtenJson = vi.mocked(fs.writeFileSync).mock.calls[0][1] as string;
+            vi.mocked(fs.readFileSync).mockReturnValue(writtenJson);
+            const reloaded = getAppConfig();
+            expect(reloaded.routing).toEqual(saved.routing);
+
+            // 更新其他无关字段时应保留已保存的模型覆盖
+            const afterUnrelated = updateAppConfig({ allowRegistration: true });
+            expect(afterUnrelated.routing).toEqual(saved.routing);
+
+            // 显式传空字符串时可清空单个模型覆盖，回退为跟随渠道默认模型
+            const afterClear = updateAppConfig({ routing: { visionModel: '' } });
+            expect(afterClear.routing).toEqual({
+                vision: '',
+                visionModel: '',
+                text: '',
+                textModel: 'THUDM/GLM-Z1-9B-0414',
+                fallback: 'deepseek',
+                fallbackModel: 'deepseek-reasoner',
+            });
+        });
+
         it('应该更新注册开关', async () => {
             mockNoConfigFile();
             vi.mocked(fs.writeFileSync).mockImplementation(() => { });
@@ -344,6 +392,39 @@ describe('config module', () => {
             const result = updateAppConfig({ allowRegistration: false });
 
             expect(result.allowRegistration).toBe(false);
+        });
+
+        it('改名遇 EPERM/EBUSY 瞬时错误时重试成功并清理临时文件', async () => {
+            mockNoConfigFile();
+            vi.mocked(fs.renameSync)
+                .mockImplementationOnce(() => {
+                    throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+                })
+                .mockImplementationOnce(() => {
+                    throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+                });
+
+            const { updateAppConfig } = await import('@/lib/config');
+            const result = updateAppConfig({ aiProvider: 'openai' });
+
+            expect(result.aiProvider).toBe('openai');
+            expect(fs.renameSync).toHaveBeenCalledTimes(3);
+            const tmp = vi.mocked(fs.writeFileSync).mock.calls[0][0] as string;
+            expect(fs.rmSync).toHaveBeenCalledWith(tmp, { force: true });
+        });
+
+        it('改名持续失败时按上限重试、抛出原错误并清理临时文件', async () => {
+            mockNoConfigFile();
+            vi.mocked(fs.renameSync).mockReset();
+            vi.mocked(fs.renameSync).mockImplementation(() => {
+                throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+            });
+
+            const { updateAppConfig } = await import('@/lib/config');
+            expect(() => updateAppConfig({ aiProvider: 'openai' })).toThrow('EPERM');
+            expect(fs.renameSync).toHaveBeenCalledTimes(1 + MAX_CONFIG_RENAME_RETRIES);
+            const tmp = vi.mocked(fs.writeFileSync).mock.calls[0][0] as string;
+            expect(fs.rmSync).toHaveBeenCalledWith(tmp, { force: true });
         });
     });
 });

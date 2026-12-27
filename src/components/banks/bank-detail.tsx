@@ -9,7 +9,7 @@ import { apiClient } from "@/lib/api-client";
 import { confirmDialog, toast } from "@/lib/feedback";
 import { getApiErrorMessage } from "@/lib/error-message";
 import { frontendLogger } from "@/lib/frontend-logger";
-import { GRADE_NAMES } from "@/lib/grade-options";
+import { BankBatchEditDialog } from "@/components/banks/bank-batch-edit-dialog";
 import { BankQuestionCard } from "@/components/banks/bank-question-card";
 import type { QuestionBankDetail } from "@/lib/question-bank/types";
 import type { Notebook } from "@/types/api";
@@ -36,15 +36,25 @@ export function BankDetail({ bankId, notebooks, onChanged, onDeleted, canManage 
     const [grade, setGrade] = useState("");
     const [renaming, setRenaming] = useState(false);
     const [name, setName] = useState("");
+    const [savingRename, setSavingRename] = useState(false);
+    const [deletingBank, setDeletingBank] = useState(false);
+    /** 管理员多选与批量编辑：选中题目按 id 记录，最多 100 题 */
+    const [selectMode, setSelectMode] = useState(false);
+    const [selectedIds, setSelectedIds] = useState<string[]>([]);
+    const [batchOpen, setBatchOpen] = useState(false);
 
-    const fetchPage = useCallback(async (page: number, append = false) => {
+    const fetchPage = useCallback(async (
+        page: number,
+        append = false,
+        filters: { q: string; tag: string; grade: string } = { q, tag, grade },
+    ) => {
         if (page === 1) setLoading(true);
         else setLoadingMore(true);
         try {
             const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE) });
-            if (q.trim()) params.set("q", q.trim());
-            if (tag.trim()) params.set("tag", tag.trim());
-            if (grade) params.set("grade", grade);
+            if (filters.q.trim()) params.set("q", filters.q.trim());
+            if (filters.tag.trim()) params.set("tag", filters.tag.trim());
+            if (filters.grade) params.set("grade", filters.grade);
             const data = await apiClient.get<QuestionBankDetail>(`/api/question-banks/${bankId}?${params.toString()}`);
             setDetail((current) => append && current
                 ? { ...data, questions: [...current.questions, ...data.questions] }
@@ -60,9 +70,11 @@ export function BankDetail({ bankId, notebooks, onChanged, onDeleted, canManage 
     }, [bankId, q, tag, grade, t.banks.sharedFailed]);
 
     useEffect(() => {
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- 数据请求：选中题库后读取第一页
-        void fetchPage(1);
-    }, [bankId, fetchPage]);
+        // 仅在切换题库时自动读取第一页；搜索词改为回车/点击触发，避免逐字发请求
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- 数据请求：切换题库后更新加载状态并读取第一页
+        void fetchPage(1, false, { q: "", tag: "", grade: "" });
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- 不依赖 fetchPage：输入变化不再触发自动请求
+    }, [bankId]);
 
     const grades = (() => {
         try {
@@ -74,30 +86,44 @@ export function BankDetail({ bankId, notebooks, onChanged, onDeleted, canManage 
     })();
 
     const handleSearch = () => {
-        void fetchPage(1);
+        setSelectedIds([]);
+        void fetchPage(1, false, { q, tag, grade });
+    };
+
+    const toggleSelect = (id: string) => {
+        setSelectedIds((current) => current.includes(id)
+            ? current.filter((selected) => selected !== id)
+            : current.length >= 100 ? current : [...current, id]);
     };
 
     const handleRename = async () => {
-        if (!name.trim()) return;
+        if (!name.trim() || savingRename) return;
+        setSavingRename(true);
         try {
             await apiClient.patch(`/api/question-banks/${bankId}`, { name: name.trim() });
             setRenaming(false);
             toast.success(t.banks.renameDialog.rename);
-            await fetchPage(1);
+            await fetchPage(1, false, { q, tag, grade });
             onChanged();
         } catch (err) {
             toast.error(getApiErrorMessage(err) || t.banks.renameDialog.renaming);
+        } finally {
+            setSavingRename(false);
         }
     };
 
     const handleDeleteBank = async () => {
-        if (!await confirmDialog(t.banks.deleteBankConfirm)) return;
+        if (deletingBank) return;
+        if (!await confirmDialog(t.banks.deleteBankConfirm, { destructive: true })) return;
+        setDeletingBank(true);
         try {
             await apiClient.delete(`/api/question-banks/${bankId}`);
             onDeleted();
             onChanged();
         } catch (err) {
             toast.error(getApiErrorMessage(err) || t.banks.deleteBank);
+        } finally {
+            setDeletingBank(false);
         }
     };
 
@@ -126,7 +152,7 @@ export function BankDetail({ bankId, notebooks, onChanged, onDeleted, canManage 
                             <Pencil className="mr-1 h-4 w-4" />
                             {t.banks.renameBank}
                         </Button>
-                        <Button type="button" size="sm" variant="ghost" onClick={handleDeleteBank}>
+                        <Button type="button" size="sm" variant="ghost" onClick={handleDeleteBank} disabled={deletingBank}>
                             <Trash2 className="mr-1 h-4 w-4" />
                             {t.banks.deleteBank}
                         </Button>
@@ -135,7 +161,13 @@ export function BankDetail({ bankId, notebooks, onChanged, onDeleted, canManage 
             </CardHeader>
             <CardContent className="space-y-4">
                 {renaming && (
-                    <div className="flex flex-wrap items-end gap-2">
+                    <form
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            void handleRename();
+                        }}
+                        className="flex flex-wrap items-end gap-2"
+                    >
                         <label className="min-w-0 flex-1 space-y-1 text-sm">
                             <span className="font-medium">{t.banks.renameDialog.nameLabel}</span>
                             <input
@@ -143,11 +175,15 @@ export function BankDetail({ bankId, notebooks, onChanged, onDeleted, canManage 
                                 onChange={(event) => setName(event.target.value)}
                                 placeholder={t.banks.renameDialog.placeholder}
                                 maxLength={200}
+                                disabled={savingRename}
                                 className="w-full rounded-md border border-border bg-background px-3 py-2"
                             />
                         </label>
-                        <Button type="button" size="sm" onClick={handleRename}>{t.banks.renameDialog.rename}</Button>
-                    </div>
+                        <Button type="submit" size="sm" disabled={savingRename || !name.trim()}>
+                            {savingRename ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : null}
+                            {t.banks.renameDialog.rename}
+                        </Button>
+                    </form>
                 )}
 
                 <div className="flex flex-wrap items-end gap-2">
@@ -176,11 +212,11 @@ export function BankDetail({ bankId, notebooks, onChanged, onDeleted, canManage 
                         <select
                             value={grade}
                             onChange={(event) => setGrade(event.target.value)}
-                            className="rounded-md border border-border bg-background px-3 py-2"
+                            className="rounded-md border border-border bg-background px-3 py-2 text-base md:text-sm"
                         >
                             <option value="">{t.banks.allGrades}</option>
                             {grades.map((value) => (
-                                <option key={value} value={value}>{GRADE_NAMES[value - 1]}</option>
+                                <option key={value} value={value}>{t.gradeSelection.names[value - 1]}</option>
                             ))}
                         </select>
                     </label>
@@ -189,6 +225,34 @@ export function BankDetail({ bankId, notebooks, onChanged, onDeleted, canManage 
                         {t.banks.searchPlaceholder}
                     </Button>
                 </div>
+
+                {canManage && detail.questions.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/20 p-2">
+                        {!selectMode ? (
+                            <Button type="button" size="sm" variant="outline" onClick={() => setSelectMode(true)}>
+                                {t.banks.multiSelect}
+                            </Button>
+                        ) : (
+                            <>
+                                <span className="text-sm">
+                                    {t.banks.selectedCount.replace("{count}", String(selectedIds.length))}
+                                </span>
+                                <Button type="button" size="sm" variant="outline" onClick={() => setSelectedIds(detail.questions.map((question) => question.id))}>
+                                    {t.banks.selectAllPage}
+                                </Button>
+                                <Button type="button" size="sm" variant="outline" onClick={() => setSelectedIds([])} disabled={selectedIds.length === 0}>
+                                    {t.banks.clearSelection}
+                                </Button>
+                                <Button type="button" size="sm" onClick={() => setBatchOpen(true)} disabled={selectedIds.length === 0}>
+                                    {t.banks.batchEdit}
+                                </Button>
+                                <Button type="button" size="sm" variant="ghost" onClick={() => { setSelectMode(false); setSelectedIds([]); }}>
+                                    {t.banks.exitMultiSelect}
+                                </Button>
+                            </>
+                        )}
+                    </div>
+                )}
 
                 {detail.questions.length === 0 ? (
                     <p className="text-sm text-muted-foreground">{t.banks.noQuestions}</p>
@@ -201,10 +265,29 @@ export function BankDetail({ bankId, notebooks, onChanged, onDeleted, canManage 
                                 question={question}
                                 canManage={canManage}
                                 notebooks={notebooks}
+                                selectMode={selectMode}
+                                selected={selectedIds.includes(question.id)}
+                                onToggleSelect={() => toggleSelect(question.id)}
                                 onChanged={() => { void fetchPage(1); onChanged(); }}
                             />
                         ))}
                     </div>
+                )}
+
+                {batchOpen && (
+                    <BankBatchEditDialog
+                        bankId={detail.id}
+                        stage={detail.stage}
+                        ids={selectedIds}
+                        onClose={() => setBatchOpen(false)}
+                        onSaved={() => {
+                            setBatchOpen(false);
+                            setSelectMode(false);
+                            setSelectedIds([]);
+                            void fetchPage(1);
+                            onChanged();
+                        }}
+                    />
                 )}
 
                 {detail.questions.length < detail.total && (

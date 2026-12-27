@@ -10,12 +10,14 @@ import type { CandidateTags } from "@/lib/ai";
 import { consumeAiQuota } from "@/lib/ai-quota";
 import { withRecoverableResponse } from "@/lib/recoverable-response";
 import { getFixedQuestionGrade, resolveQuestionGrade } from "@/lib/question/question-grade";
+import { getActiveCustomQuestionTypes } from "@/lib/question/custom-question-type-store";
 import { getAppTimeZone } from "@/lib/config";
 import { withUser } from "@/lib/api-handler";
 import type { AuthenticatedContext } from "@/lib/api-handler";
 import { MAX_AI_REQUEST_BODY_BYTES, reanswerBodySchema } from "@/lib/schemas/ai";
 import { readJsonBody, RequestBodyTooLargeError } from "@/lib/request-body";
 import { trackReanswer } from "@/lib/telemetry/events";
+import { createSseResponse, wantsSseStream } from "@/lib/ai/sse";
 
 const logger = createLogger('api:reanswer');
 
@@ -65,19 +67,44 @@ async function handlePost(req: Request, { user }: AuthenticatedContext) {
         const gradeProfile = forImport === true
             ? user : null;
         const targetGrade = gradeSemester ?? (gradeProfile ? getFixedQuestionGrade(gradeProfile, getAppTimeZone()) : undefined);
+        const customQuestionTypes = await getActiveCustomQuestionTypes(user.id);
+
+        const formatPayload = (result: Awaited<ReturnType<typeof aiService.reanswerQuestion>>) => (
+            gradeProfile ? {
+                ...result,
+                gradeSemester: resolveQuestionGrade(gradeProfile, { gradeSemester, recognizedGradeSemester: result.gradeSemester }, getAppTimeZone()),
+            } : result
+        );
+
+        if (wantsSseStream(req)) {
+            return createSseResponse(req, async (emit) => {
+                emit.status('generating');
+                const result = await trackBackgroundTask(
+                    { userId: user.id, kind: 'reanswer', subject: describeQuestion({ questionText }) },
+                    () => trackReanswer(() => aiService.reanswerQuestion(
+                        questionText,
+                        language,
+                        subject,
+                        imageBase64,
+                        targetGrade,
+                        candidateTags,
+                        { customQuestionTypes, onDelta: emit.delta, signal: req.signal },
+                    ))
+                );
+                logger.info('Reanswer successful (SSE)');
+                emit.result(formatPayload(result));
+            });
+        }
 
         // 根据是否有图片选择不同的重新解题方式
         const result = await trackBackgroundTask(
             { userId: user.id, kind: 'reanswer', subject: describeQuestion({ questionText }) },
-            () => trackReanswer(() => aiService.reanswerQuestion(questionText, language, subject, imageBase64, targetGrade, candidateTags))
+            () => trackReanswer(() => aiService.reanswerQuestion(questionText, language, subject, imageBase64, targetGrade, candidateTags, { customQuestionTypes }))
         );
 
         logger.info('Reanswer successful');
 
-        return NextResponse.json(gradeProfile ? {
-            ...result,
-            gradeSemester: resolveQuestionGrade(gradeProfile, { gradeSemester, recognizedGradeSemester: result.gradeSemester }, getAppTimeZone()),
-        } : result);
+        return NextResponse.json(formatPayload(result));
     } catch (error: unknown) {
         const errorMessageFromError = error instanceof Error ? error.message : String(error);
         const stack = error instanceof Error ? error.stack : undefined;

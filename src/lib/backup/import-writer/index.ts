@@ -6,6 +6,8 @@ import { scheduleMasteryEvaluation } from "@/lib/mastery";
 import { createImportContext } from "./types";
 import type { ImportWriterOptions, ImportWriterResult } from "./types";
 import { importPreferences, importSubjects } from "./subjects";
+import { importNotebookShares } from "./notebook-shares";
+import { importCustomQuestionTypes } from "./custom-question-types";
 import { importSystemTags, importCustomTags, preloadErrorItemTags } from "./tags";
 import { importQuestionBanks } from "./banks";
 import { importPaperGroups, importErrorItems } from "./error-items";
@@ -16,14 +18,23 @@ import { importRegisteredExtensions } from "./misc";
 
 export { createImportContext } from "./types";
 export type { ImportStats, ImportContext, ImportWriterOptions, ImportWriterResult } from "./types";
+export {
+    BATCH_IMPORT_THRESHOLD,
+    DEFAULT_IMPORT_BATCH_SIZE,
+    importBackupDataInBatches,
+} from "./batched";
+export type { BatchedImportOptions } from "./batched";
 
-/** 在事务内完成全部写库；调用方负责事务包裹与提交 */
+/** 在单个事务内完成全部写库；调用方负责事务包裹与提交 */
 export async function importBackupData(options: ImportWriterOptions): Promise<ImportWriterResult> {
     const ctx = createImportContext(options);
 
     // 0-1. 偏好设置与学科（错题本）
     await importPreferences(ctx);
     await importSubjects(ctx);
+    await importNotebookShares(ctx);
+    // 0.2 自定义题型：错题的 questionType key 依赖这些名称还原
+    await importCustomQuestionTypes(ctx);
     // 2-4. 系统标签、自定义标签与错题标签预加载
     await importSystemTags(ctx);
     await importCustomTags(ctx);

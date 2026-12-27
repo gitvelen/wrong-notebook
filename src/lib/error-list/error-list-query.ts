@@ -8,6 +8,7 @@ import { isMasteryStatus, masteryStatusWhere } from "@/lib/mastery-status";
 import type { MasteryStatus } from "@/lib/mastery-status";
 import type { TimeFilter, QuestionTypeFilterValue } from "@/lib/error-list/error-list-filters";
 import { QUESTION_TYPE_NONE, parseQuestionTypeFilter } from "@/lib/error-list/error-list-filters";
+import { searchErrorItemIdsByFts, type FtsRawQueryClient } from "@/lib/error-list/error-item-fts";
 
 /** 错题列表查询参数（解析自 URL searchParams） */
 export interface ErrorListQueryParams {
@@ -26,14 +27,14 @@ export interface ErrorListQueryParams {
 }
 
 /** buildErrorListWhere 依赖的数据库客户端接口，便于单测 mock */
-export interface ErrorListQueryDeps {
+export interface ErrorListQueryDeps extends FtsRawQueryClient {
     knowledgeTag: {
         findFirst(args: {
             where: { name: string; OR: ({ isSystem: boolean } | { userId: string })[] };
             select: { id: true };
         }): Promise<{ id: string } | null>;
         findMany(args: {
-            where: { parentId: string };
+            where: { parentId: { in: string[] } };
             select: { id: true };
         }): Promise<{ id: string }[]>;
     };
@@ -78,9 +79,14 @@ export async function buildErrorListWhere(
     params: ErrorListQueryParams,
     userId: string,
     masteryThreshold: number,
-    deps: ErrorListQueryDeps
+    deps: ErrorListQueryDeps,
+    accessibleSubjectIds: string[] = []
 ): Promise<Prisma.ErrorItemWhereInput> {
-    const whereClause: Prisma.ErrorItemWhereInput = { userId };
+    // 共享错题本的题可能由成员创建（ErrorItem.userId 不同），按可访问错题本一并聚合；
+    // 创建者分支只兜底无错题本的历史数据，成员被移除后不再看到留在他人错题本中的题
+    const whereClause: Prisma.ErrorItemWhereInput = accessibleSubjectIds.length === 0
+        ? { userId, subjectId: null }
+        : { OR: [{ userId, subjectId: null }, { subjectId: { in: accessibleSubjectIds } }] };
 
     if (params.subjectId) {
         whereClause.subjectId = params.subjectId;
@@ -91,19 +97,32 @@ export async function buildErrorListWhere(
     const andConditions: Prisma.ErrorItemWhereInput[] = [];
 
     if (params.query) {
-        // 搜索条件：在题目、解析、知识点中任一匹配即可
-        andConditions.push({
-            OR: [
-                { questionText: { contains: params.query } },
-                { analysis: { contains: params.query } },
-                { wrongAnswerText: { contains: params.query } },
-                { mistakeAnalysis: { contains: params.query } },
-                { tags: { some: { name: { contains: params.query } } } },
-                { knowledgePoints: { contains: params.query } },
-                ...(isShortId(params.query.trim()) ? [{ shortId: params.query.trim() }] : []),
-                ...(parseSeqNoQuery(params.query) !== null ? [{ seqNo: parseSeqNoQuery(params.query) }] : []),
-            ]
-        });
+        // 优先走 SQLite FTS5 trigram 虚拟表索引，不满足条件或不可用时无感回退到 LIKE
+        const ftsIds = await searchErrorItemIdsByFts(deps, params.query);
+        if (ftsIds !== null) {
+            andConditions.push({
+                OR: [
+                    ...(ftsIds.length > 0 ? [{ id: { in: ftsIds } }] : []),
+                    { tags: { some: { name: { contains: params.query } } } },
+                    ...(isShortId(params.query.trim()) ? [{ shortId: params.query.trim() }] : []),
+                    ...(parseSeqNoQuery(params.query) !== null ? [{ seqNo: parseSeqNoQuery(params.query) }] : []),
+                ],
+            });
+        } else {
+            // 搜索条件：在题目、解析、知识点中任一匹配即可
+            andConditions.push({
+                OR: [
+                    { questionText: { contains: params.query } },
+                    { analysis: { contains: params.query } },
+                    { wrongAnswerText: { contains: params.query } },
+                    { mistakeAnalysis: { contains: params.query } },
+                    { tags: { some: { name: { contains: params.query } } } },
+                    { knowledgePoints: { contains: params.query } },
+                    ...(isShortId(params.query.trim()) ? [{ shortId: params.query.trim() }] : []),
+                    ...(parseSeqNoQuery(params.query) !== null ? [{ seqNo: parseSeqNoQuery(params.query) }] : []),
+                ]
+            });
+        }
     }
 
     // 复习状态筛选：new 待复习 / reviewing 复习中 / mastered 已掌握
@@ -304,20 +323,22 @@ async function findChapterDescendantTagIds(
 
     if (!chapterTag) return [];
 
-    // 2. 递归查找所有后代标签
+    // 2. 按层级批量查找后代标签：每层一次查询，查询次数等于树深度，而非节点数
     const descendantIds: string[] = [chapterTag.id];
-    const queue: string[] = [chapterTag.id];
+    let currentLevel: string[] = [chapterTag.id];
 
-    while (queue.length > 0) {
-        const parentId = queue.shift()!;
+    while (currentLevel.length > 0) {
         const children = await deps.knowledgeTag.findMany({
-            where: { parentId: parentId },
+            where: { parentId: { in: currentLevel } },
             select: { id: true }
         });
+        if (children.length === 0) break;
+        const nextLevel: string[] = [];
         for (const child of children) {
             descendantIds.push(child.id);
-            queue.push(child.id);
+            nextLevel.push(child.id);
         }
+        currentLevel = nextLevel;
     }
 
     return descendantIds;

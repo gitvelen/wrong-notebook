@@ -2,49 +2,57 @@
 
 import { forwardRef } from "react";
 import { FigureScaleEditor } from "@/components/error-detail/figure-scale-editor";
+import { ExamQuestionQrMarker } from "@/components/exam/exam-question-qr-marker";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { AnswerSpaceControl } from "@/components/print-preview/answer-space-control";
 import { PrintQuestionText } from "@/components/print-preview/print-question-text";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useQuestionNo } from "@/contexts/QuestionNumberingContext";
+import { useQuestionTypes } from "@/lib/hooks/use-question-types";
 import { stripFigureDescriptions } from "@/lib/question/question-similarity";
 import { resolveQuestionAnswerSpacePx } from "@/lib/exam/exam-answer-space";
 import type { AnswerSpaceMode } from "@/lib/exam/exam-answer-space";
 import { formatExamScore, summarizeExamScores } from "@/lib/exam/exam-score";
 import { groupExamQuestions } from "@/lib/exam/exam-sections";
 import type { ExamSection, ExamSectionItem } from "@/lib/exam/exam-sections";
-import type { FigureAlign } from "@/lib/figure-scale";
+import type { FigureAlign, FigureSource } from "@/lib/figure-scale";
 import type { ExamPaperDetail, ExamQuestionDetail } from "@/types/api";
 
 interface ExamPrintSheetProps {
     paper: ExamPaperDetail;
     includeAnswers: boolean;
+    /** 每题边缘打印定位二维码；关闭时版面与旧版一致 */
+    showMarkers?: boolean;
     answerSpace: AnswerSpaceMode;
     customSpaces: Record<string, number>;
     uniformPreview: { scale: number | null; align: FigureAlign | null };
     onSaveFigureScale: (questionId: string, figureScale: number, figureAlign: FigureAlign) => Promise<void>;
-    onSaveFigureSource: (questionId: string, source: 'svg' | 'image') => Promise<void>;
+    onSaveFigureSource: (questionId: string, source: FigureSource) => Promise<void>;
     onChangeCustomSpace: (questionId: string, px: number | null) => void;
 }
 
 interface ExamPrintQuestionProps {
+    paperId: string;
     question: ExamQuestionDetail;
     /** 显示题号：不分组时为组内序号 + 1，分组时为全卷连续编号 */
     displayNumber: number;
     scoreUnit: string;
+    showMarkers: boolean;
     answerSpace: AnswerSpaceMode;
     customSpaces: Record<string, number>;
     uniformPreview: { scale: number | null; align: FigureAlign | null };
     onSaveFigureScale: (questionId: string, figureScale: number, figureAlign: FigureAlign) => Promise<void>;
-    onSaveFigureSource: (questionId: string, source: 'svg' | 'image') => Promise<void>;
+    onSaveFigureSource: (questionId: string, source: FigureSource) => Promise<void>;
     onChangeCustomSpace: (questionId: string, px: number | null) => void;
 }
 
 /** 打印中的一道题目：题号与分值行、题干、配图与留白 */
 function ExamPrintQuestion({
+    paperId,
     question,
     displayNumber,
     scoreUnit,
+    showMarkers,
     answerSpace,
     customSpaces,
     uniformPreview,
@@ -56,21 +64,23 @@ function ExamPrintQuestion({
     const questionNo = useQuestionNo();
     const sourceNo = questionNo({ shortId: question.sourceShortId, seqNo: question.sourceSeqNo }) ?? question.sourceShortId;
     return (
-        <section className="exam-question">
+        <section className="exam-question" data-question-id={question.id}>
             <div className="exam-question-head">
                 <span>
                     {displayNumber}.
-                    {typeof question.score === 'number' && `（${formatExamScore(question.score)} ${scoreUnit}）`}
+                    {typeof question.score === 'number' && t.exam.parenthesizedScore.replace("{score}", formatExamScore(question.score)).replace("{unit}", scoreUnit)}
                 </span>
                 <span className="exam-source">{t.exam.sourceLabel}: {sourceNo}</span>
+                {showMarkers && <ExamQuestionQrMarker paperId={paperId} questionId={question.id} />}
             </div>
-            <PrintQuestionText content={question.figureSvg || question.figureImage
+            <PrintQuestionText content={question.figureSvg || question.figureImage || question.figureUploadImage
                 ? stripFigureDescriptions(question.questionText!)
                 : question.questionText!} />
             <FigureScaleEditor
                 key={`${question.id}-${question.figureScale ?? 100}-${question.figureAlign ?? "center"}-${question.figureSource ?? "svg"}`}
                 svg={question.figureSvg}
                 image={question.figureImage}
+                uploadImage={question.figureUploadImage}
                 source={question.figureSource}
                 scale={question.figureScale}
                 align={question.figureAlign}
@@ -80,7 +90,7 @@ function ExamPrintQuestion({
                 onSaveSource={(source) => onSaveFigureSource(question.id, source)}
             />
             {(() => {
-                const effectivePx = resolveQuestionAnswerSpacePx(answerSpace, question.questionText!, customSpaces[question.id]);
+                const effectivePx = resolveQuestionAnswerSpacePx(answerSpace, question.questionText!, customSpaces[question.id], question.answerText);
                 return (
                     <>
                         <div
@@ -114,7 +124,7 @@ function ExamPrintSectionHeader({ section }: { section: ExamSection<ExamQuestion
             <span className="exam-section-summary">
                 {summary}
                 {section.scoreTotal !== null && section.unscored > 0 && (
-                    <span>（{t.exam.sectionSummaryUnscored.replace("{count}", String(section.unscored))}）</span>
+                    <span>{t.exam.parenthesizedUnscored.replace("{count}", String(section.unscored))}</span>
                 )}
             </span>
         </div>
@@ -125,6 +135,7 @@ function ExamPrintSectionHeader({ section }: { section: ExamSection<ExamQuestion
 export const ExamPrintSheet = forwardRef<HTMLDivElement, ExamPrintSheetProps>(function ExamPrintSheet({
     paper,
     includeAnswers,
+    showMarkers = false,
     answerSpace,
     customSpaces,
     uniformPreview,
@@ -134,19 +145,22 @@ export const ExamPrintSheet = forwardRef<HTMLDivElement, ExamPrintSheetProps>(fu
 }, ref) {
     const { t, language } = useLanguage();
     const questionNo = useQuestionNo();
+    const { types: customTypes } = useQuestionTypes();
     const questions = paper.questions.filter((question) => question.status === "ready" && question.questionText);
     // 满分只统计已设分值的题目；全部未设时不显示满分行，打印与旧版一致
     const fullScore = summarizeExamScores(questions.map((question) => question.score ?? null)).total;
-    const scoreUnit = language === "en" ? "pts" : "分";
+    const scoreUnit = t.exam.scoreUnit;
     // 按题型分大题：开启且全卷均为就绪题目时才分组（与非分组打印的过滤口径一致）
-    const sections = paper.groupByType ? groupExamQuestions(questions, language) : null;
+    const sections = paper.groupByType ? groupExamQuestions(questions, language, customTypes) : null;
 
     const renderQuestion = (question: ExamQuestionDetail, displayNumber: number) => (
         <ExamPrintQuestion
             key={question.id}
+            paperId={paper.id}
             question={question}
             displayNumber={displayNumber}
             scoreUnit={scoreUnit}
+            showMarkers={showMarkers}
             answerSpace={answerSpace}
             customSpaces={customSpaces}
             uniformPreview={uniformPreview}

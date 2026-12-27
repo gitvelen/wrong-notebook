@@ -1,32 +1,40 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronDown, ChevronUp, Eye } from "lucide-react";
+import { ChevronDown, ChevronUp, Eye, UserRoundCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
+import { useAdminViewAs } from "@/contexts/AdminViewAsContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useTimeZone } from "@/contexts/TimeZoneContext";
 import { formatDateTime } from "@/lib/date-time";
 import type { AdminUserStats } from "@/types/api";
 
-/** 管理员仪表盘的用户列表：可展开查看每个用户的使用统计 */
+/** 管理员仪表盘的用户列表：桌面端与移动端均支持一键切换学生视角，移动端首层展示核心指标 */
 export function UserTable({ users, onViewDetail }: { users: AdminUserStats[]; onViewDetail: (userId: string) => void }) {
     const { timeZone } = useTimeZone()
     const { t } = useLanguage()
+    const { switchViewingAs, exiting } = useAdminViewAs()
     const [expandedId, setExpandedId] = useState<string | null>(null)
+
+    const canSwitchTo = (user: AdminUserStats) => user.role !== "admin" && user.isActive;
+    const switchLabel = t.admin?.viewAs?.switch || "Switch view";
 
     return (
         <div className="space-y-3">
-            {/* 桌面端表格 */}
-            <div className="hidden md:block border rounded-lg overflow-hidden">
-                <table className="w-full text-sm">
+            {/* 桌面端表格：平板竖屏保持卡片，宽屏表格可横向滚动，避免操作列被裁切 */}
+            <div className="hidden lg:block border rounded-lg overflow-x-auto" data-testid="admin-user-table">
+                <table className="w-full min-w-[960px] text-sm">
                     <thead className="bg-muted/50">
                         <tr>
                             <th className="text-left p-3 font-medium">{t.admin?.dashboard?.userName || "Username"}</th>
                             <th className="text-left p-3 font-medium">{t.admin?.dashboard?.email || "Email"}</th>
                             <th className="text-center p-3 font-medium">{t.admin?.dashboard?.notebooks || "Notebooks"}</th>
                             <th className="text-center p-3 font-medium">{t.admin?.dashboard?.errors || "Errors"}</th>
+                            <th className="text-center p-3 font-medium">{t.admin?.dashboard?.recent7Days || "Last 7 Days"}</th>
+                            <th className="text-center p-3 font-medium">{t.admin?.dashboard?.masteryRate || "Mastery Rate"}</th>
+                            <th className="text-center p-3 font-medium">{t.admin?.dashboard?.masteryNew || "To Review"}</th>
                             <th className="text-center p-3 font-medium">{t.admin?.dashboard?.practice || "Practice"}</th>
                             <th className="text-center p-3 font-medium">{t.admin?.dashboard?.status || "Status"}</th>
                             <th className="text-center p-3 font-medium">{t.admin?.dashboard?.registeredAt || "Registered At"}</th>
@@ -47,6 +55,9 @@ export function UserTable({ users, onViewDetail }: { users: AdminUserStats[]; on
                                 <td className="p-3 text-muted-foreground">{user.email}</td>
                                 <td className="p-3 text-center">{user.notebookCount}</td>
                                 <td className="p-3 text-center font-medium">{user.errorCount}</td>
+                                <td className="p-3 text-center text-orange-600 dark:text-orange-400">+{user.recentErrorCount}</td>
+                                <td className="p-3 text-center">{user.masteryRate}%</td>
+                                <td className="p-3 text-center text-red-500">{user.dueReviewCount}</td>
                                 <td className="p-3 text-center">{user.practiceCount}</td>
                                 <td className="p-3 text-center">
                                     <Badge variant={user.isActive ? "default" : "destructive"} className="text-xs">
@@ -57,14 +68,29 @@ export function UserTable({ users, onViewDetail }: { users: AdminUserStats[]; on
                                     {formatDateTime(user.createdAt, 'yyyy-MM-dd', timeZone)}
                                 </td>
                                 <td className="p-3 text-center">
-                                    <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        onClick={() => onViewDetail(user.id)}
-                                        title={t.admin?.dashboard?.viewDetail || "View Detail"}
-                                    >
-                                        <Eye className="h-4 w-4" />
-                                    </Button>
+                                    <div className="inline-flex items-center gap-1">
+                                        {canSwitchTo(user) && (
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
+                                                disabled={exiting}
+                                                data-testid={`switch-view-as-desktop-${user.id}`}
+                                                onClick={() => void switchViewingAs(user.id)}
+                                                title={switchLabel}
+                                            >
+                                                <UserRoundCheck className="h-4 w-4 mr-1" />
+                                                {switchLabel}
+                                            </Button>
+                                        )}
+                                        <Button
+                                            variant="ghost"
+                                            size="sm"
+                                            onClick={() => onViewDetail(user.id)}
+                                            title={t.admin?.dashboard?.viewDetail || "View Detail"}
+                                        >
+                                            <Eye className="h-4 w-4" />
+                                        </Button>
+                                    </div>
                                 </td>
                             </tr>
                         ))}
@@ -72,8 +98,8 @@ export function UserTable({ users, onViewDetail }: { users: AdminUserStats[]; on
                 </table>
             </div>
 
-            {/* 移动端卡片 */}
-            <div className="md:hidden space-y-3">
+            {/* 移动端卡片（含 768~1023px 平板竖屏）：首层展示待复习/近7天新增/掌握率三项核心指标 */}
+            <div className="lg:hidden space-y-3" data-testid="admin-user-cards">
                 {users.map((user) => (
                     <Card key={user.id} className="border-0 shadow-sm">
                         <CardContent className="p-4">
@@ -101,6 +127,41 @@ export function UserTable({ users, onViewDetail }: { users: AdminUserStats[]; on
                                     )}
                                 </div>
                             </div>
+
+                            {/* 首层核心学习指标，无需展开即可直接查看 */}
+                            <div className="mt-3 pt-3 border-t grid grid-cols-3 gap-3 text-center" data-testid={`mobile-core-metrics-${user.id}`}>
+                                <div>
+                                    <div className="text-lg font-bold text-red-500">{user.dueReviewCount}</div>
+                                    <div className="text-xs text-muted-foreground">{t.admin?.dashboard?.masteryNew || "To Review"}</div>
+                                </div>
+                                <div>
+                                    <div className="text-lg font-bold text-orange-600 dark:text-orange-400">+{user.recentErrorCount}</div>
+                                    <div className="text-xs text-muted-foreground">{t.admin?.dashboard?.recent7Days || "Last 7 Days"}</div>
+                                </div>
+                                <div>
+                                    <div className="text-lg font-bold">{user.masteryRate}%</div>
+                                    <div className="text-xs text-muted-foreground">{t.admin?.dashboard?.masteryRate || "Mastery Rate"}</div>
+                                </div>
+                            </div>
+
+                            {canSwitchTo(user) && (
+                                <div className="mt-3 flex justify-end">
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={exiting}
+                                        data-testid={`switch-view-as-mobile-${user.id}`}
+                                        onClick={(event) => {
+                                            event.stopPropagation();
+                                            void switchViewingAs(user.id);
+                                        }}
+                                    >
+                                        <UserRoundCheck className="h-4 w-4 mr-1" />
+                                        {switchLabel}
+                                    </Button>
+                                </div>
+                            )}
+
                             {expandedId === user.id && (
                                 <div className="mt-3 pt-3 border-t grid grid-cols-3 gap-3 text-center">
                                     <div>

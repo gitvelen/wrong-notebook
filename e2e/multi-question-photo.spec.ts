@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { expect, test } from './support/fixtures';
 import { batchOf, calls, expectNoHorizontalOverflow, expectNotCovered, saveShot } from './support/batch-flows';
-import { viewports } from './support/flows';
+import { editCorrectionQuestion, saveCorrectionToNotebook, viewports } from './support/flows';
 
 const PAGE_PHOTO = resolve('src/__tests__/fixtures/images/multi-question-page.jpg');
 
@@ -14,8 +14,13 @@ for (const profile of viewports) {
             await scenario.login(page);
             await page.goto(`/notebooks/${scenario.book.id}/add`);
             await page.locator('input[type="file"]').first().setInputFiles(PAGE_PHOTO);
+            if (profile.isMobile) await page.getByTestId('cropper-mobile-tools-toggle').click();
             await page.getByRole('button', { name: '自动分题' }).click();
-            await expect(page.getByText(/AI 自动找出每道题及其位置/)).toBeVisible();
+            if (profile.isMobile) {
+                await expect(page.getByText(/AI 自动找出每道题及其位置/)).toBeHidden();
+            } else {
+                await expect(page.getByText(/AI 自动找出每道题及其位置/)).toBeVisible();
+            }
             await page.getByRole('button', { name: '自动识别题目' }).click();
             await expect(page).toHaveURL(/\/import-batches\/[a-f0-9]+$/);
             await expect(page.getByTestId('draft-summary')).toHaveText(/识别出 3 题\s*·\s*已选 3 题/, { timeout: 20000 });
@@ -77,17 +82,23 @@ test('[E2E-B04] 照片批次开启人工确认：逐题校对后回到本批，�
     await expect(page.getByTestId('batch-counts')).toContainText('待校对 3');
     expect(await scenario.db.errorItem.count({ where: { userId: scenario.user.id } })).toBe(0);
 
+    // 放弃一道待校对的题：任务删除，其余题保留
+    await page.getByTestId('batch-task').nth(1).getByRole('button', { name: '放弃此题' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: '确认' }).click();
+    await expect(page.getByTestId('batch-counts')).toContainText('待校对 2');
+    expect(await scenario.db.importTask.count({ where: { batchId: (await batchOf(scenario)).id } })).toBe(2);
+
     await page.getByTestId('batch-task').first().getByRole('link', { name: '校对' }).click();
     await expect(page).toHaveURL(/\/import-tasks\/[a-f0-9]+$/);
-    const question = page.locator('textarea').first();
+    const question = await editCorrectionQuestion(page);
     await question.fill(`校对后的第 1 题 ${scenario.marker}`);
-    await page.getByRole('button', { name: /保存|Save/ }).click();
+    await saveCorrectionToNotebook(page);
     // 校对保存后回到本批题目
     await expect(page).toHaveURL(/\/import-batches\/[a-f0-9]+$/);
-    await expect(page.getByTestId('batch-counts')).toContainText('待校对 2');
-    await page.getByRole('button', { name: '按识别结果导入其余 2 题' }).click();
+    await expect(page.getByTestId('batch-counts')).toContainText('待校对 1');
+    await page.getByRole('button', { name: '按识别结果导入其余 1 题' }).click();
     await expect(page.getByTestId('batch-progress')).toHaveAttribute('data-phase', 'done', { timeout: 20000 });
-    expect(await scenario.db.errorItem.count({ where: { userId: scenario.user.id } })).toBe(3);
+    expect(await scenario.db.errorItem.count({ where: { userId: scenario.user.id } })).toBe(2);
     expect(await scenario.db.errorItem.count({ where: { userId: scenario.user.id, questionText: `校对后的第 1 题 ${scenario.marker}` } })).toBe(1);
     expect(await calls(scenario, 'analysis')).toHaveLength(3);
 });
@@ -139,6 +150,7 @@ for (const profile of viewports) {
             await scenario.login(page);
             await page.goto(`/notebooks/${scenario.book.id}/add`);
             await page.locator('input[type="file"]').first().setInputFiles(PAGE_PHOTO);
+            if (profile.isMobile) await page.getByTestId('cropper-mobile-tools-toggle').click();
             await page.getByRole('button', { name: '自动分题' }).click();
             await page.getByRole('button', { name: '自动识别题目' }).click();
             await expect(page.getByTestId('draft-summary')).toHaveText(/识别出 3 题/, { timeout: 20000 });

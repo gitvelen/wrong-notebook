@@ -16,6 +16,12 @@ const mocks = vi.hoisted(() => ({
     mockPrismaUser: {
         findUnique: vi.fn(),
     },
+    mockPrismaSubject: {
+        findMany: vi.fn(),
+    },
+    mockPrismaNotebookShare: {
+        findMany: vi.fn(),
+    },
     mockGetServerSession: vi.fn(),
 }));
 
@@ -25,6 +31,8 @@ vi.mock('@/lib/prisma', () => ({
         errorItem: mocks.mockPrismaErrorItem,
         knowledgeTag: mocks.mockPrismaKnowledgeTag,
         user: mocks.mockPrismaUser,
+        subject: mocks.mockPrismaSubject,
+        notebookShare: mocks.mockPrismaNotebookShare,
     },
 }));
 
@@ -53,6 +61,8 @@ describe('/api/tags', () => {
         beforeEach(() => {
             mocks.mockGetServerSession.mockResolvedValue({ user: { email: 'user@example.com' }, expires: '2099-01-01' });
             mocks.mockPrismaUser.findUnique.mockResolvedValue({ id: 'user-1', email: 'user@example.com' });
+            mocks.mockPrismaSubject.findMany.mockResolvedValue([]);
+            mocks.mockPrismaNotebookShare.findMany.mockResolvedValue([]);
             nextId = 0;
         });
 
@@ -76,15 +86,15 @@ describe('/api/tags', () => {
 
             await GET_STATS(statsRequest());
 
-            expect(mocks.mockPrismaErrorItem.count).toHaveBeenCalledWith({ where: { userId: 'user-1' } });
+            expect(mocks.mockPrismaErrorItem.count).toHaveBeenCalledWith({ where: { userId: 'user-1', subjectId: null } });
             expect(mocks.mockPrismaKnowledgeTag.findMany).toHaveBeenCalledWith({
-                where: { errorItems: { some: { userId: 'user-1' } } },
+                where: { errorItems: { some: { userId: 'user-1', subjectId: null } } },
                 select: {
                     id: true,
                     name: true,
                     subject: true,
                     tagSet: true,
-                    _count: { select: { errorItems: { where: { userId: 'user-1' } } } },
+                    _count: { select: { errorItems: { where: { userId: 'user-1', subjectId: null } } } },
                 },
             });
             expect(mocks.mockPrismaErrorItem.findMany).not.toHaveBeenCalled();
@@ -141,7 +151,7 @@ describe('/api/tags', () => {
             await GET_STATS(statsRequest('?tagSet=cnm'));
 
             expect(mocks.mockPrismaKnowledgeTag.findMany).toHaveBeenCalledWith(expect.objectContaining({
-                where: { errorItems: { some: { userId: 'user-1' } }, tagSet: 'cnm' },
+                where: { errorItems: { some: { userId: 'user-1', subjectId: null } }, tagSet: 'cnm' },
             }));
         });
 
@@ -195,8 +205,57 @@ describe('/api/tags', () => {
         });
 
         beforeEach(() => {
+            mocks.mockGetServerSession.mockResolvedValue({
+                user: { email: 'test@example.com' },
+                expires: '2099-01-01',
+            });
+            mocks.mockPrismaUser.findUnique.mockResolvedValue({
+                id: 'user-1',
+                email: 'test@example.com',
+                isActive: true,
+            });
             // Default: return empty tags
             mocks.mockPrismaKnowledgeTag.findMany.mockResolvedValue([]);
+        });
+
+        it('未登录访问应返回 401', async () => {
+            mocks.mockGetServerSession.mockResolvedValue(null);
+            const response = await GET_SUGGESTIONS(new Request('http://localhost/api/tags/suggestions'));
+            expect(response.status).toBe(401);
+            expect(mocks.mockPrismaKnowledgeTag.findMany).not.toHaveBeenCalled();
+        });
+
+        it('禁用账号访问应返回 401', async () => {
+            mocks.mockPrismaUser.findUnique.mockResolvedValue({
+                id: 'user-1',
+                email: 'test@example.com',
+                isActive: false,
+            });
+            const response = await GET_SUGGESTIONS(new Request('http://localhost/api/tags/suggestions'));
+            expect(response.status).toBe(401);
+            expect(mocks.mockPrismaKnowledgeTag.findMany).not.toHaveBeenCalled();
+        });
+
+        it('默认按 default 标签体系过滤，传入 tagSet 时按指定体系隔离', async () => {
+            mocks.mockPrismaKnowledgeTag.findMany.mockResolvedValue([
+                createMockTag('一元一次方程'),
+            ]);
+
+            const defaultRes = await GET_SUGGESTIONS(new Request('http://localhost/api/tags/suggestions'));
+            expect(defaultRes.status).toBe(200);
+            expect(mocks.mockPrismaKnowledgeTag.findMany).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    where: expect.objectContaining({ tagSet: 'default' }),
+                })
+            );
+
+            const customRes = await GET_SUGGESTIONS(new Request('http://localhost/api/tags/suggestions?tagSet=cnm'));
+            expect(customRes.status).toBe(200);
+            expect(mocks.mockPrismaKnowledgeTag.findMany).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    where: expect.objectContaining({ tagSet: 'cnm' }),
+                })
+            );
         });
 
         it('应该返回所有叶子标签建议（无搜索词）', async () => {
@@ -256,7 +315,7 @@ describe('/api/tags', () => {
             mocks.mockGetServerSession.mockResolvedValue({
                 user: { email: 'test@example.com' }
             });
-            mocks.mockPrismaUser.findUnique.mockResolvedValue({ id: 'user-1' });
+            mocks.mockPrismaUser.findUnique.mockResolvedValue({ id: 'user-1', email: 'test@example.com', isActive: true });
 
             const mockTags = [
                 createMockTag('系统标签', 'math', true),
@@ -343,6 +402,29 @@ describe('/api/tags', () => {
             expect(data.suggestions).toContain('一元一次方程');
             expect(data.suggestions).toContain('二元一次方程');
             expect(data.suggestions).not.toContain('函数');
+        });
+
+        it('应该按学段过滤系统标签（含大学与课标高中根节点）并保留用户自定义标签', async () => {
+            const mockTags = [
+                { ...createMockTag('大一', 'math', true, true), id: 'root-uni' },
+                { ...createMockTag('极限与连续', 'math', true, false), parentId: 'root-uni' },
+                { ...createMockTag('高中 选必一', 'math', true, true), id: 'root-sh' },
+                { ...createMockTag('空间向量', 'math', true, false), parentId: 'root-sh' },
+                { ...createMockTag('七年级上', 'math', true, true), id: 'root-jh' },
+                { ...createMockTag('有理数', 'math', true, false), parentId: 'root-jh' },
+                { ...createMockTag('我的自定义标签', 'math', false, false), userId: 'user-1' },
+            ];
+            mocks.mockPrismaKnowledgeTag.findMany.mockResolvedValue(mockTags);
+
+            const uniRes = await GET_SUGGESTIONS(new Request('http://localhost/api/tags/suggestions?stage=university'));
+            const uniData = await uniRes.json();
+            expect(uniRes.status).toBe(200);
+            expect(uniData.suggestions).toEqual(['极限与连续', '我的自定义标签']);
+
+            const shRes = await GET_SUGGESTIONS(new Request('http://localhost/api/tags/suggestions?stage=senior_high'));
+            const shData = await shRes.json();
+            expect(shRes.status).toBe(200);
+            expect(shData.suggestions).toEqual(['空间向量', '我的自定义标签']);
         });
     });
 

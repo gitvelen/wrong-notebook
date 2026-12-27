@@ -3,6 +3,7 @@
  * 测试错题创建、获取、更新等接口
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { masteryStatusWhere } from '@/lib/mastery-status';
 
 // Use vi.hoisted to ensure mocks are initialized before module imports
 const mocks = vi.hoisted(() => ({
@@ -30,6 +31,9 @@ const mocks = vi.hoisted(() => ({
         findMany: vi.fn(),
         upsert: vi.fn(),
     },
+    mockPrismaNotebookShare: {
+        findMany: vi.fn(),
+    },
     mockPrismaPaperGroup: {
         findFirst: vi.fn(),
         findMany: vi.fn(),
@@ -51,6 +55,7 @@ vi.mock('@/lib/prisma', () => ({
         errorItem: mocks.mockPrismaErrorItem,
         knowledgeTag: mocks.mockPrismaKnowledgeTag,
         subject: mocks.mockPrismaSubject,
+        notebookShare: mocks.mockPrismaNotebookShare,
         paperGroup: mocks.mockPrismaPaperGroup,
         $transaction: vi.fn(async (callback: (client: unknown) => Promise<unknown>) => callback({
             user: mocks.mockPrismaUser,
@@ -81,6 +86,7 @@ import { POST } from '@/app/api/error-items/route';
 import { GET as GET_ITEM, PUT } from '@/app/api/error-items/[id]/route';
 import { GET as GET_LIST } from '@/app/api/error-items/list/route';
 import { PATCH as PATCH_NOTES } from '@/app/api/error-items/[id]/notes/route';
+import { DELETE as DELETE_FIGURE_IMAGE, PUT as PUT_FIGURE_IMAGE } from '@/app/api/error-items/[id]/figure-image/route';
 import { DELETE as DELETE_ITEM } from '@/app/api/error-items/[id]/delete/route';
 import { getServerSession } from 'next-auth';
 import { calculateGrade } from '@/lib/grade-calculator';
@@ -104,6 +110,9 @@ describe('/api/error-items', () => {
 
         // Default: subject not found (handle null case)
         mocks.mockPrismaSubject.findUnique.mockResolvedValue(null);
+        // 列表的共享范围：默认无自有错题本、无共享关系，只按 userId 过滤
+        mocks.mockPrismaSubject.findMany.mockResolvedValue([]);
+        mocks.mockPrismaNotebookShare.findMany.mockResolvedValue([]);
         mocks.mockPrismaSubject.findFirst.mockImplementation(async (args: { where?: { id?: string; userId?: string } }) =>
             args.where?.id && args.where.userId === mockUser.id ? { id: args.where.id } : null);
 
@@ -228,6 +237,7 @@ describe('/api/error-items', () => {
 
         it('指定错题本时忽略学科名', async () => {
             mocks.mockPrismaErrorItem.findUnique.mockResolvedValue(null);
+            mocks.mockPrismaSubject.findUnique.mockResolvedValue({ id: 'nb-chosen', userId: mockUser.id, shares: [] });
             mocks.mockPrismaErrorItem.create.mockImplementation(async (args: { data: Record<string, unknown> }) => ({ id: 'e1', ...args.data }));
 
             await post({ ...baseData, subjectId: 'nb-chosen', subjectName: '物理' });
@@ -338,13 +348,59 @@ describe('/api/error-items', () => {
             expect(response.status).toBe(201);
             expect(mocks.mockPrismaErrorItem.create.mock.calls[0][0].data.paperLevel).toBe(legacyGroupId);
         });
+        it('保存识别给出的小问结构，整题题干与答案仍保留', async () => {
+            mocks.mockPrismaErrorItem.create.mockResolvedValue({ id: 'new-item', userId: 'user-123' });
+            const response = await POST(new Request('http://localhost/api/error-items', {
+                method: 'POST',
+                body: JSON.stringify({
+                    questionText: '（1）求 x；（2）求 y。',
+                    answerText: '（1）x=1；（2）y=2。',
+                    subQuestions: [
+                        { index: 1, stem: '求 x', answer: 'x=1' },
+                        { index: 2, stem: '求 y', answer: 'y=2' },
+                    ],
+                }),
+            }));
+            expect(response.status).toBe(201);
+            const data = mocks.mockPrismaErrorItem.create.mock.calls[0][0].data;
+            expect(data.questionText).toBe('（1）求 x；（2）求 y。');
+            expect(data.answerText).toBe('（1）x=1；（2）y=2。');
+            expect(data.subQuestions).toBe(JSON.stringify([
+                { index: 1, stem: '求 x', answer: 'x=1' },
+                { index: 2, stem: '求 y', answer: 'y=2' },
+            ]));
+        });
+
+        it('未提供结构化小问时按题干编号自动拆分', async () => {
+            mocks.mockPrismaErrorItem.create.mockResolvedValue({ id: 'new-item', userId: 'user-123' });
+            const response = await POST(new Request('http://localhost/api/error-items', {
+                method: 'POST',
+                body: JSON.stringify({ questionText: '（1）求 x；\n（2）求 y。', answerText: '' }),
+            }));
+            expect(response.status).toBe(201);
+            expect(mocks.mockPrismaErrorItem.create.mock.calls[0][0].data.subQuestions).toBe(JSON.stringify([
+                { index: 1, stem: '求 x；', answer: '' },
+                { index: 2, stem: '求 y。', answer: '' },
+            ]));
+        });
+
+        it('单问题目不写小问字段，旧行为不变', async () => {
+            mocks.mockPrismaErrorItem.create.mockResolvedValue({ id: 'new-item', userId: 'user-123' });
+            const response = await POST(new Request('http://localhost/api/error-items', {
+                method: 'POST',
+                body: JSON.stringify({ questionText: '求函数最小值。', answerText: '0' }),
+            }));
+            expect(response.status).toBe(201);
+            expect(mocks.mockPrismaErrorItem.create.mock.calls[0][0].data.subQuestions).toBeNull();
+        });
+
         it('应该成功创建错题', async () => {
             const errorItemData = {
                 questionText: '求解 x + 2 = 5',
                 answerText: 'x = 3',
                 analysis: '移项得 x = 5 - 2 = 3',
                 knowledgePoints: ['一元一次方程', '移项'],
-                originalImageUrl: 'data:image/png;base64,test...',
+                originalImageUrl: 'data:image/png;base64,QUJD',
             };
 
             const createdItem = {
@@ -478,7 +534,7 @@ describe('/api/error-items', () => {
                 answerText: '2',
                 analysis: '简单加法',
                 knowledgePoints: ['加法'],
-                originalImageUrl: 'data:image/png;base64,test...',
+                originalImageUrl: 'data:image/png;base64,QUJD',
                 subjectId: 'subject-math-id',
             };
 
@@ -488,6 +544,7 @@ describe('/api/error-items', () => {
                 userId: 'user-123',
                 masteryLevel: 0,
             };
+            mocks.mockPrismaSubject.findUnique.mockResolvedValue({ id: 'subject-math-id', userId: mockUser.id, shares: [] });
             mocks.mockPrismaErrorItem.create.mockResolvedValue(createdItem);
 
             const request = new Request('http://localhost/api/error-items', {
@@ -509,7 +566,7 @@ describe('/api/error-items', () => {
                 answerText: 'x = 5',
                 analysis: '解析',
                 knowledgePoints: ['方程'],
-                originalImageUrl: 'data:image/png;base64,test...',
+                originalImageUrl: 'data:image/png;base64,QUJD',
                 gradeSemester: '初一上期',
                 paperLevel: 'group-a',
             };
@@ -562,7 +619,7 @@ describe('/api/error-items', () => {
                 answerText: '答案',
                 analysis: '解析',
                 knowledgePoints: ['知识点'],
-                originalImageUrl: 'data:image/png;base64,test...',
+                originalImageUrl: 'data:image/png;base64,QUJD',
                 // 不提供 gradeSemester，应该自动计算
             };
 
@@ -595,7 +652,7 @@ describe('/api/error-items', () => {
                 answerText: '答案',
                 analysis: '解析',
                 knowledgePoints: '一元一次方程, 移项',
-                originalImageUrl: 'data:image/png;base64,test...',
+                originalImageUrl: 'data:image/png;base64,QUJD',
             };
 
             mocks.mockPrismaErrorItem.create.mockResolvedValue({
@@ -626,7 +683,7 @@ describe('/api/error-items', () => {
                 answerText: 'x = 3',
                 analysis: '移项得 x = 5 - 2 = 3',
                 knowledgePoints: '["一元一次方程", "移项"]',
-                originalImageUrl: 'data:image/png;base64,test...',
+                originalImageUrl: 'data:image/png;base64,QUJD',
                 masteryLevel: 0,
                 subject: { id: 'math', name: '数学' },
             };
@@ -733,6 +790,55 @@ describe('/api/error-items', () => {
             await PUT(new Request('http://localhost/api/error-items/e1', { method: 'PUT', body: JSON.stringify({ difficultyStars: paperLevel === 'group-b' ? 2 : 5 }) }), { params: Promise.resolve({ id: 'e1' }) });
             expect(mocks.mockPrismaErrorItem.update.mock.calls[0][0].data).not.toHaveProperty('paperLevel');
         });
+        it('人工修正小问边界与内容时规范化后写入', async () => {
+            const item = { id: 'e1', userId: 'user-123', subQuestions: null };
+            mocks.mockPrismaErrorItem.findUnique.mockResolvedValue(item);
+            mocks.mockPrismaErrorItem.update.mockResolvedValue({ id: 'e1' });
+            const response = await PUT(new Request('http://localhost/api/error-items/e1', {
+                method: 'PUT',
+                body: JSON.stringify({
+                    subQuestions: [
+                        { index: 2, stem: ' 第二问 ', answer: '2' },
+                        { index: 1, stem: '第一问', answer: '' },
+                    ],
+                }),
+            }), { params: Promise.resolve({ id: 'e1' }) });
+            expect(response.status).toBe(200);
+            expect(mocks.mockPrismaErrorItem.update.mock.calls[0][0].data).toEqual({
+                subQuestions: JSON.stringify([
+                    { index: 1, stem: '第二问', answer: '2' },
+                    { index: 2, stem: '第一问', answer: '' },
+                ]),
+            });
+        });
+
+        it('小问为空数组或 null 时恢复为整题展示', async () => {
+            const item = { id: 'e1', userId: 'user-123' };
+            mocks.mockPrismaErrorItem.findUnique.mockResolvedValue(item);
+            mocks.mockPrismaErrorItem.update.mockResolvedValue({ id: 'e1' });
+            await PUT(new Request('http://localhost/api/error-items/e1', {
+                method: 'PUT', body: JSON.stringify({ subQuestions: [] }),
+            }), { params: Promise.resolve({ id: 'e1' }) });
+            await PUT(new Request('http://localhost/api/error-items/e1', {
+                method: 'PUT', body: JSON.stringify({ subQuestions: null }),
+            }), { params: Promise.resolve({ id: 'e1' }) });
+            expect(mocks.mockPrismaErrorItem.update.mock.calls.map(([args]) => args.data.subQuestions)).toEqual([null, null]);
+        });
+
+        it('小问题干为空或超过 10 问时拒绝更新', async () => {
+            const response = await PUT(new Request('http://localhost/api/error-items/e1', {
+                method: 'PUT',
+                body: JSON.stringify({ subQuestions: [{ index: 1, stem: '', answer: '' }] }),
+            }), { params: Promise.resolve({ id: 'e1' }) });
+            expect(response.status).toBe(400);
+            const tooMany = Array.from({ length: 11 }, (_, position) => ({ index: position + 1, stem: `问${position + 1}`, answer: '' }));
+            const second = await PUT(new Request('http://localhost/api/error-items/e1', {
+                method: 'PUT', body: JSON.stringify({ subQuestions: tooMany }),
+            }), { params: Promise.resolve({ id: 'e1' }) });
+            expect(second.status).toBe(400);
+            expect(mocks.mockPrismaErrorItem.update).not.toHaveBeenCalled();
+        });
+
         it('只保存错因分析时沿用原作答状态', async () => {
             mocks.mockPrismaErrorItem.findUnique.mockResolvedValue({ id: 'e1', userId: 'user-123', wrongAnswerText: null, mistakeAnalysis: null, mistakeStatus: 'not_attempted' });
             mocks.mockPrismaErrorItem.update.mockResolvedValue({ id: 'e1' });
@@ -765,6 +871,33 @@ describe('/api/error-items', () => {
 
             expect(response.status).toBe(200);
             expect(data.knowledgePoints).toContain('新知识点1');
+        });
+
+        it('知识点超过 50 个、非法 JSON 或正文超长时返回 400', async () => {
+            const existingItem = { id: 'error-item-1', userId: 'user-123' };
+            mocks.mockPrismaErrorItem.findUnique.mockResolvedValue(existingItem);
+
+            const tooMany = await PUT(new Request('http://localhost/api/error-items/error-item-1', {
+                method: 'PUT',
+                body: JSON.stringify({ knowledgePoints: Array.from({ length: 51 }, (_, index) => `标签${index}`) }),
+                headers: { 'Content-Type': 'application/json' },
+            }), { params: Promise.resolve({ id: 'error-item-1' }) });
+            expect(tooMany.status).toBe(400);
+
+            const invalidJson = await PUT(new Request('http://localhost/api/error-items/error-item-1', {
+                method: 'PUT',
+                body: JSON.stringify({ knowledgePoints: 'not-json' }),
+                headers: { 'Content-Type': 'application/json' },
+            }), { params: Promise.resolve({ id: 'error-item-1' }) });
+            expect(invalidJson.status).toBe(400);
+
+            const longText = await PUT(new Request('http://localhost/api/error-items/error-item-1', {
+                method: 'PUT',
+                body: JSON.stringify({ questionText: 'x'.repeat(20_001) }),
+                headers: { 'Content-Type': 'application/json' },
+            }), { params: Promise.resolve({ id: 'error-item-1' }) });
+            expect(longText.status).toBe(400);
+            expect(mocks.mockPrismaErrorItem.update).not.toHaveBeenCalled();
         });
 
         it('应该成功更新年级学期', async () => {
@@ -871,6 +1004,14 @@ describe('/api/error-items', () => {
             expect(mocks.mockPrismaErrorItem.update).toHaveBeenCalledTimes(4);
         });
 
+        it('GeoGebra 命令超长时返回 400', async () => {
+            const response = await PUT(new Request('http://localhost/api/error-items/e1', {
+                method: 'PUT', body: JSON.stringify({ geogebraCommands: 'x'.repeat(50_001) }),
+            }), { params: Promise.resolve({ id: 'e1' }) });
+            expect(response.status).toBe(400);
+            expect(mocks.mockPrismaErrorItem.update).not.toHaveBeenCalled();
+        });
+
         it('字段类型非法时返回 400', async () => {
             for (const body of [
                 { questionText: 123 },
@@ -901,6 +1042,26 @@ describe('/api/error-items', () => {
                 }), { params: Promise.resolve({ id: 'e1' }) });
                 expect(response.status).not.toBe(400);
             }
+        });
+
+        it('事务内复核 expectedUpdatedAt：事务外校验后被并发更新覆盖时返回 409', async () => {
+            const staleUpdatedAt = new Date('2026-01-01T00:00:00.000Z');
+            const freshUpdatedAt = new Date('2026-01-01T00:00:01.000Z');
+            const existingItem = { id: 'e1', userId: 'user-123', updatedAt: staleUpdatedAt };
+            // 事务外预检返回旧版本；角色查询读取归属；事务内复核读到并发提交后的版本
+            mocks.mockPrismaErrorItem.findUnique
+                .mockResolvedValueOnce(existingItem)
+                .mockResolvedValueOnce({ userId: 'user-123', subjectId: null })
+                .mockResolvedValueOnce({ updatedAt: freshUpdatedAt });
+
+            const response = await PUT(new Request('http://localhost/api/error-items/e1', {
+                method: 'PUT',
+                body: JSON.stringify({ questionText: '并发编辑后的正文', expectedUpdatedAt: staleUpdatedAt.toISOString() }),
+            }), { params: Promise.resolve({ id: 'e1' }) });
+
+            expect(response.status).toBe(409);
+            expect((await response.json()).message).toBe('ITEM_UPDATED_BY_OTHER');
+            expect(mocks.mockPrismaErrorItem.update).not.toHaveBeenCalled();
         });
 
         it('应该拒绝更新其他用户的错题', async () => {
@@ -1064,13 +1225,10 @@ describe('/api/error-items', () => {
         });
 
         it.each([
-            ['new', { practiceRecords: { none: { result: { not: null } } } }],
-            ['reviewing', {
-                practiceRecords: { some: { result: { not: null } } },
-                OR: [{ masteryProbability: null }, { masteryProbability: { lt: 0.5 } }],
-            }],
-            ['mastered', { practiceRecords: { some: { result: { not: null } } }, masteryProbability: { gte: 0.5 } }],
-        ])('应该支持按复习状态 %s 筛选', async (status, condition) => {
+            ['new', masteryStatusWhere('new', 50)],
+            ['reviewing', masteryStatusWhere('reviewing', 50)],
+            ['mastered', masteryStatusWhere('mastered', 50)],
+        ] as const)('应该支持按复习状态 %s 筛选', async (status, condition) => {
             mocks.mockPrismaErrorItem.count.mockResolvedValue(0);
             mocks.mockPrismaErrorItem.findMany.mockResolvedValue([]);
 
@@ -1170,6 +1328,109 @@ describe('/api/error-items', () => {
                     }),
                 })
             );
+        });
+    });
+
+    describe('PUT /api/error-items/[id]/figure-image (上传配图)', () => {
+        const upload = 'data:image/png;base64,iVBORw0KGgo=';
+
+        beforeEach(() => {
+            mocks.mockPrismaErrorItem.findUnique.mockResolvedValue({ userId: 'user-123' });
+        });
+
+        it('保存上传配图并切到 upload 来源', async () => {
+            mocks.mockPrismaErrorItem.update.mockResolvedValue({ figureUploadImage: upload, figureSource: 'upload' });
+            const response = await PUT_FIGURE_IMAGE(new Request('http://localhost/api/error-items/e1/figure-image', {
+                method: 'PUT',
+                body: JSON.stringify({ imageDataUrl: upload }),
+            }), { params: Promise.resolve({ id: 'e1' }) });
+            expect(response.status).toBe(200);
+            expect(await response.json()).toEqual({ figureUploadImage: upload, figureSource: 'upload' });
+            expect(mocks.mockPrismaErrorItem.update.mock.calls[0][0].data).toEqual({
+                figureUploadImage: upload,
+                figureSource: 'upload',
+                hasFigure: true,
+            });
+        });
+
+        it.each(['', 'data:image/svg+xml;base64,PHN2Zz4=', 'data:image/png;base64,', 'plain text'])('拒绝非法配图 %s', async (imageDataUrl) => {
+            const response = await PUT_FIGURE_IMAGE(new Request('http://localhost/api/error-items/e1/figure-image', {
+                method: 'PUT',
+                body: JSON.stringify({ imageDataUrl }),
+            }), { params: Promise.resolve({ id: 'e1' }) });
+            expect(response.status).toBe(400);
+            expect(mocks.mockPrismaErrorItem.update).not.toHaveBeenCalled();
+        });
+
+        it('不能上传到其他用户的题目', async () => {
+            mocks.mockPrismaErrorItem.findUnique.mockResolvedValue({ userId: 'other-user' });
+            const response = await PUT_FIGURE_IMAGE(new Request('http://localhost/api/error-items/e1/figure-image', {
+                method: 'PUT',
+                body: JSON.stringify({ imageDataUrl: upload }),
+            }), { params: Promise.resolve({ id: 'e1' }) });
+            expect(response.status).toBe(404);
+            expect(mocks.mockPrismaErrorItem.update).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('DELETE /api/error-items/[id]/figure-image (删除上传配图)', () => {
+        it('无其他配图时清空上传配图并复位为无配图', async () => {
+            mocks.mockPrismaErrorItem.findUnique.mockResolvedValue({
+                userId: 'user-123',
+                figureSvg: null,
+                figureImage: null,
+                figureSource: 'upload',
+            });
+            mocks.mockPrismaErrorItem.update.mockResolvedValue({
+                hasFigure: false,
+                figureUploadImage: null,
+                figureSource: 'svg',
+            });
+
+            const response = await DELETE_FIGURE_IMAGE(new Request('http://localhost/api/error-items/e1/figure-image', {
+                method: 'DELETE',
+            }), { params: Promise.resolve({ id: 'e1' }) });
+
+            expect(response.status).toBe(200);
+            expect(mocks.mockPrismaErrorItem.update.mock.calls[0][0].data).toEqual({
+                figureUploadImage: null,
+                figureSource: 'svg',
+                hasFigure: false,
+            });
+        });
+
+        it('仍有裁剪原配图时删除上传配图并回退到 image 来源', async () => {
+            mocks.mockPrismaErrorItem.findUnique.mockResolvedValue({
+                userId: 'user-123',
+                figureSvg: null,
+                figureImage: 'data:image/png;base64,QUJD',
+                figureSource: 'upload',
+            });
+            mocks.mockPrismaErrorItem.update.mockResolvedValue({
+                hasFigure: true,
+                figureUploadImage: null,
+                figureSource: 'image',
+            });
+
+            const response = await DELETE_FIGURE_IMAGE(new Request('http://localhost/api/error-items/e1/figure-image', {
+                method: 'DELETE',
+            }), { params: Promise.resolve({ id: 'e1' }) });
+
+            expect(response.status).toBe(200);
+            expect(mocks.mockPrismaErrorItem.update.mock.calls[0][0].data).toEqual({
+                figureUploadImage: null,
+                figureSource: 'image',
+                hasFigure: true,
+            });
+        });
+
+        it('不能删除其他用户题目的上传配图', async () => {
+            mocks.mockPrismaErrorItem.findUnique.mockResolvedValue({ userId: 'other-user' });
+            const response = await DELETE_FIGURE_IMAGE(new Request('http://localhost/api/error-items/e1/figure-image', {
+                method: 'DELETE',
+            }), { params: Promise.resolve({ id: 'e1' }) });
+            expect(response.status).toBe(404);
+            expect(mocks.mockPrismaErrorItem.update).not.toHaveBeenCalled();
         });
     });
 
@@ -1363,7 +1624,7 @@ describe('/api/error-items', () => {
             const data = await response.json();
 
             expect(response.status).toBe(403);
-            expect(data.message).toContain('Not authorized');
+            expect(data.message).toContain('Only the owner or an administrator');
             expect(mocks.mockPrismaErrorItem.delete).not.toHaveBeenCalled();
         });
 

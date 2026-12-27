@@ -24,10 +24,13 @@ describe('findLatexIssues', () => {
         expect(findLatexIssues('解：\\[x=1')[0].message).toMatch(/未配对/);
         expect(findLatexIssues('角 \\angle A 等于 \\frac{1}{2}，且 a \\neq b')[0].snippet).toBe('\\angle \\frac \\neq');
         expect(findLatexIssues('价格是 \\$5')).toEqual([]);
+        // 转义的成对定界符与整行裸命令已由渲染预处理还原，不算问题
+        expect(findLatexIssues('所以共有 \\$4\\times10=40\\$ 种。')).toEqual([]);
+        expect(findLatexIssues('2\\times4+2\\times1=10')).toEqual([]);
     });
 
     it('按字段汇总', () => {
-        const byField = findLatexIssuesByField({ questionText: '$x$', answerText: '$\\frac{1}{$', analysis: '\\times 2' });
+        const byField = findLatexIssuesByField({ questionText: '$x$', answerText: '$\\frac{1}{$', analysis: '角 \\times 2' });
         expect(Object.keys(byField)).toEqual(['answerText', 'analysis']);
         expect(countLatexIssues(byField)).toBe(2);
     });
@@ -63,6 +66,11 @@ describe('LaTeX 修复提示词与解析', () => {
 
     it('解析各字段的修复结果，忽略缺失或为空的标签', () => {
         expect(parseLatexFix('<answer_text>\n$\\frac{1}{2}$\n</answer_text><analysis>  </analysis>', input)).toEqual({ answerText: '$\\frac{1}{2}$' });
+    });
+
+    it('剥离思考块中的伪标签，只取正文', () => {
+        expect(parseLatexFix('<thinking><answer_text>伪修复</answer_text></thinking><answer_text>$\\frac{1}{2}$</answer_text>', input))
+            .toEqual({ answerText: '$\\frac{1}{2}$' });
     });
 
     it('规范中的反斜杠命令保持原样，重新解题提示词要求完整解答并包含规范', () => {

@@ -20,6 +20,7 @@
 
 import "server-only";
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createLogger } from "@/lib/logger";
@@ -61,6 +62,10 @@ export interface BackgroundTask {
     target: string | null;
     startedAt: string;
     finishedAt: string | null;
+    /** 任务成功时的结构化结果；仅 MCP 异步工具与 get_background_task 读取，过大或不可序列化时省略 */
+    result?: unknown;
+    /** 结果超过持久化上限，已省略（仍可从任务目标对应的数据读取） */
+    resultOmitted?: boolean;
 }
 
 interface StoredTask extends BackgroundTask {
@@ -85,7 +90,8 @@ export interface BackgroundTaskHandle {
     /** 预占的 target；普通 startBackgroundTask 为 null */
     target: string | null;
     setProgress: (done: number, total?: number, failed?: number) => void;
-    succeed: () => void;
+    /** result 可选：MCP 异步工具把结构化结果附在任务上，供 get_background_task 读取 */
+    succeed: (result?: unknown) => void;
     fail: (error: unknown) => void;
     /** 预占后未真正开始（额度不足等）时撤下登记，不留任何记录 */
     cancel: () => void;
@@ -100,6 +106,8 @@ const MAX_FINISHED_PER_USER = 30;
 export const SERVER_RESTARTED = 'SERVER_RESTARTED';
 /** 进度频繁变化时合并写盘的间隔 */
 const SAVE_DELAY_MS = 1000;
+/** 任务结果写入持久化文件的最大字符数；更大时省略结果，避免登记表过大 */
+const MAX_STORED_RESULT_LENGTH = 4_000_000;
 
 // 开发环境热更新会重新加载模块，挂在 globalThis 上保持同一份登记表
 const store = globalThis as typeof globalThis & {
@@ -111,6 +119,7 @@ const tasks: Map<string, StoredTask> = store.__backgroundTasks ??= new Map();
 
 let sequence = 0;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let saveChain: Promise<void> = Promise.resolve();
 
 /** 持久化文件路径；测试环境默认不写盘 */
 function persistenceFile(): string | null {
@@ -134,7 +143,7 @@ function ensureLoaded() {
     if (!file) return;
     let saved: unknown;
     try {
-        saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+        saved = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ file, 'utf8'));
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') logger.warn({ error }, 'Failed to read saved background tasks');
         return;
@@ -158,24 +167,31 @@ function ensureLoaded() {
     }
 }
 
-function saveNow() {
+function saveNow(): Promise<void> {
     saveTimer = null;
     const file = persistenceFile();
-    if (!file) return;
-    try {
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        // 先写临时文件再改名，避免写到一半时进程退出留下损坏的文件
-        const temp = `${file}.${process.pid}.tmp`;
-        fs.writeFileSync(temp, JSON.stringify([...tasks.values()]));
-        fs.renameSync(temp, file);
-    } catch (error) {
-        logger.warn({ error }, 'Failed to save background tasks');
-    }
+    if (!file) return Promise.resolve();
+    const payload = JSON.stringify([...tasks.values()]);
+    const run = async () => {
+        // 唯一临时名，避免并发/多次写盘共用同一路径；失败时清理残留临时文件
+        const temp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+        try {
+            await fs.promises.mkdir(/* turbopackIgnore: true */ path.dirname(/* turbopackIgnore: true */ file), { recursive: true });
+            await fs.promises.writeFile(/* turbopackIgnore: true */ temp, payload);
+            await fs.promises.rename(/* turbopackIgnore: true */ temp, /* turbopackIgnore: true */ file);
+        } catch (error) {
+            await fs.promises.rm(/* turbopackIgnore: true */ temp, { force: true }).catch(() => undefined);
+            logger.warn({ error }, 'Failed to save background tasks');
+        }
+    };
+    saveChain = saveChain.then(run, run);
+    return saveChain;
 }
+
 
 function scheduleSave() {
     if (saveTimer || !persistenceFile()) return;
-    saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
+    saveTimer = setTimeout(() => { void saveNow(); }, SAVE_DELAY_MS);
     // 不因待写盘的定时器阻止进程退出
     saveTimer.unref?.();
 }
@@ -186,6 +202,22 @@ function prune(now: number) {
     for (const [id, task] of tasks) {
         if (task.finishedAt && now - Date.parse(task.finishedAt) > FINISHED_TASK_TTL_MS) {
             tasks.delete(id);
+            removed = true;
+        }
+    }
+    // 按用户保留最新的已结束事务；超过上限的最旧记录同步从内存与持久化文件淘汰
+    const finishedByUser = new Map<string, StoredTask[]>();
+    for (const task of tasks.values()) {
+        if (!task.finishedAt) continue;
+        const list = finishedByUser.get(task.userId);
+        if (list) list.push(task);
+        else finishedByUser.set(task.userId, [task]);
+    }
+    for (const list of finishedByUser.values()) {
+        if (list.length <= MAX_FINISHED_PER_USER) continue;
+        list.sort((a, b) => (b.finishedAt ?? '').localeCompare(a.finishedAt ?? ''));
+        for (const task of list.slice(MAX_FINISHED_PER_USER)) {
+            tasks.delete(task.id);
             removed = true;
         }
     }
@@ -220,11 +252,28 @@ function createTask(input: BackgroundTaskInput, target: string | null): Backgrou
     scheduleSave();
 
     let cancelled = false;
-    const finish = (status: BackgroundTaskStatus, error: string | null) => {
+    /** 把结果存进登记表；超过上限或不可序列化时只标记省略 */
+    const storeResult = (result: unknown) => {
+        if (result === undefined) return;
+        try {
+            const serialized = JSON.stringify(result);
+            if (serialized.length > MAX_STORED_RESULT_LENGTH) {
+                task.resultOmitted = true;
+                return;
+            }
+            task.result = JSON.parse(serialized);
+        } catch {
+            task.resultOmitted = true;
+        }
+    };
+    const finish = (status: BackgroundTaskStatus, error: string | null, result?: unknown) => {
         if (task.status !== 'running') return;
         task.status = status;
         task.error = error;
         task.finishedAt = new Date().toISOString();
+        if (status === 'succeeded') storeResult(result);
+        // 结束后立即按用户上限裁剪，避免已结束任务在下次创建前超过上限
+        prune(Date.now());
         scheduleSave();
     };
     return {
@@ -235,9 +284,9 @@ function createTask(input: BackgroundTaskInput, target: string | null): Backgrou
             task.progress = { done, total: total ?? task.progress?.total ?? done, failed: failed ?? task.progress?.failed ?? 0 };
             scheduleSave();
         },
-        succeed: () => {
+        succeed: (result?: unknown) => {
             if (cancelled) return;
-            finish('succeeded', null);
+            finish('succeeded', null, result);
         },
         fail: (error) => {
             if (cancelled) return;
@@ -308,6 +357,28 @@ export function findRunningTask(userId: string, target: string): BackgroundTask 
     return null;
 }
 
+/** 按 id 查询当前用户的登记任务（含成功结果），供 MCP get_background_task 轮询 */
+export function findBackgroundTaskById(userId: string, id: string): BackgroundTask | null {
+    ensureLoaded();
+    prune(Date.now());
+    const task = tasks.get(id);
+    if (!task || task.userId !== userId) return null;
+    return {
+        id: task.id,
+        kind: task.kind,
+        subject: task.subject,
+        status: task.status,
+        progress: task.progress && { ...task.progress },
+        error: task.error,
+        link: task.link,
+        target: task.target,
+        startedAt: task.startedAt,
+        finishedAt: task.finishedAt,
+        ...(task.result !== undefined ? { result: task.result } : {}),
+        ...(task.resultOmitted ? { resultOmitted: true } : {}),
+    };
+}
+
 /**
  * 登记事务并执行 operation：正常返回标记成功，抛错标记失败后继续抛出。
  * 按 target 防重复的路由请改用 reserveBackgroundTask + runReservedTask（见文件顶部注释）。
@@ -372,8 +443,12 @@ export function resetBackgroundTasksForTest(options: { file?: string | null } = 
     store.__backgroundTasksLoaded = false;
 }
 
-/** 仅供测试：立即写盘 */
-export function flushBackgroundTasksForTest(): void {
-    if (saveTimer) clearTimeout(saveTimer);
-    saveNow();
+/** 仅供测试：立即异步写盘并等待完成 */
+export async function flushBackgroundTasksForTest(): Promise<void> {
+    if (saveTimer) {
+        clearTimeout(saveTimer);
+        await saveNow();
+    } else {
+        await saveChain;
+    }
 }

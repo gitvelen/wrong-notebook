@@ -6,8 +6,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     getServerSession: vi.fn(),
+    actingId: vi.fn(),
     userFindUnique: vi.fn(),
     isEulaPending: vi.fn(() => false),
+}));
+
+vi.mock('@wrong-notebook/ai-account', () => ({
+    aiAccountProvider: { resolveActingUserId: mocks.actingId },
 }));
 
 vi.mock('@/lib/eula/server', () => ({ isEulaPending: mocks.isEulaPending }));
@@ -85,6 +90,25 @@ const adminUser = {
 describe('withUser', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+    });
+
+    it('代理用户仅影响普通业务身份，保留会话主体并拒绝失效授权与管理员目标', async () => {
+        const request = new Request('http://localhost/api/test', { headers: { cookie: 'selection=test' } });
+        mocks.getServerSession.mockResolvedValue(loggedInSession);
+        mocks.userFindUnique.mockResolvedValue(existingUser);
+        const target = { ...existingUser, id: 'user-2' };
+        mocks.userFindUnique.mockResolvedValueOnce(existingUser).mockResolvedValueOnce(target);
+        mocks.actingId.mockResolvedValue(target.id);
+        const handler = vi.fn(async () => new Response('ok'));
+        await withUser(handler)(request);
+        expect(handler).toHaveBeenCalledWith(request, { user: target, session: loggedInSession });
+        await withUser(handler, { principalOnly: true })(request);
+        expect(handler).toHaveBeenLastCalledWith(request, { user: existingUser, session: loggedInSession });
+        mocks.userFindUnique.mockResolvedValueOnce(existingUser).mockResolvedValueOnce(adminUser);
+        expect((await withUser(handler)(request)).status).toBe(403);
+        mocks.actingId.mockResolvedValueOnce(false);
+        expect((await withUser(handler)(request)).status).toBe(403);
+        expect(handler).toHaveBeenCalledTimes(2);
     });
 
     it('未登录时返回 401', async () => {
@@ -291,15 +315,18 @@ describe('withUser 与 withRecoverableResponse 组合', () => {
 
         // 组合顺序：withRecoverableResponse(withUser(handler))
         const wrapped = withRecoverableResponse(handler);
+        const requestId = 'a'.repeat(32);
 
-        // 未登录时不暂存
+        // 未登录时即使带请求编号也不暂存
         mocks.getServerSession.mockResolvedValue(null);
-        const unauthResponse = await wrapped(new Request('http://localhost/api/test'));
+        const unauthResponse = await wrapped(new Request('http://localhost/api/test', {
+            headers: { 'x-request-id': requestId },
+        }));
         expect(unauthResponse.status).toBe(401);
+        expect(getStoredResponse(requestId)).toBeNull();
 
         // 已登录时暂存响应
         mocks.getServerSession.mockResolvedValue(loggedInSession);
-        const requestId = 'a'.repeat(32);
         const okResponse = await wrapped(new Request('http://localhost/api/test', {
             headers: { 'x-request-id': requestId },
         }));

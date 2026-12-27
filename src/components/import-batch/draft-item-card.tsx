@@ -44,6 +44,7 @@ interface DraftItemCardProps {
 
 /** 题目原图缩略图：点击放大，可删除 */
 function ItemImageThumbnail({ image, alt, onRemove }: { image: string; alt: string; onRemove: () => void }) {
+    const { t } = useLanguage();
     const [enlarged, setEnlarged] = useState(false);
     return (
         <div className="relative inline-block">
@@ -53,7 +54,7 @@ function ItemImageThumbnail({ image, alt, onRemove }: { image: string; alt: stri
                 className="block overflow-hidden rounded-lg border"
                 aria-label={alt}
             >
-                <img src={image} alt={alt} className="max-h-32 w-auto object-contain" />
+                <img src={image} alt={alt} loading="lazy" decoding="async" className="max-h-32 w-auto object-contain" />
             </button>
             <Button
                 type="button"
@@ -61,7 +62,7 @@ function ItemImageThumbnail({ image, alt, onRemove }: { image: string; alt: stri
                 variant="ghost"
                 className="absolute -right-2 -top-2 h-6 w-6 rounded-full bg-background border shadow-sm"
                 onClick={onRemove}
-                aria-label="删除图片"
+                aria-label={t.importBatch.removeImage}
             >
                 <X className="h-3 w-3" />
             </Button>
@@ -70,7 +71,7 @@ function ItemImageThumbnail({ image, alt, onRemove }: { image: string; alt: stri
                     type="button"
                     className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
                     onClick={() => setEnlarged(false)}
-                    aria-label="关闭大图"
+                    aria-label={t.importBatch.closeImage}
                 >
                     <img src={image} alt={alt} className="max-h-full max-w-full object-contain" />
                 </button>
@@ -119,6 +120,12 @@ export function DraftItemCard({ item, index, total, source, expanded, onToggleEx
                         {item.label && <span className="text-xs text-muted-foreground">{t.importBatch.originalLabel.replace("{label}", item.label)}</span>}
                         {item.material && <Badge variant="secondary">{t.importBatch.material}</Badge>}
                         {item.hasFigure && <Badge variant="outline">{t.importBatch.hasFigure}</Badge>}
+                        {item.hasMistakeMark && (
+                            <Badge variant="outline" className="border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+                                {t.importBatch.hasMistakeMark}
+                            </Badge>
+                        )}
+                        {item.isListening && <Badge variant="secondary">{t.importBatch.isListening}</Badge>}
                         {pendingFix && <Badge className="bg-violet-600 text-white hover:bg-violet-600">{t.importBatch.fixText.pending}</Badge>}
                         {item.section && <span className="truncate text-xs text-muted-foreground">{item.section.split("\n")[0]}</span>}
                     </div>
@@ -191,7 +198,7 @@ export function DraftItemCard({ item, index, total, source, expanded, onToggleEx
                                 aria-label={t.importBatch.questionText}
                                 value={item.text}
                                 onChange={(event) => onEdit((draft) => updateItem(draft, item.key, { text: event.target.value }), `text-${item.key}`)}
-                                className="min-h-28 font-mono text-sm"
+                                className="min-h-28 font-mono text-base md:text-sm"
                             />
                             <PinyinToolbar
                                 value={item.text}

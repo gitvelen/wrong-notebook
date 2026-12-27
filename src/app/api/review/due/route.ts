@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { withUser } from "@/lib/api-handler";
 import type { AuthenticatedContext } from "@/lib/api-handler";
 import { internalError, badRequest } from "@/lib/api-errors";
@@ -9,12 +10,35 @@ import { createLogger } from "@/lib/logger";
 import { getMasteryThreshold } from "@/lib/mastery";
 import { PRACTICE_RECORD_COUNT, masteryStatusOf } from "@/lib/mastery-status";
 import { prisma } from "@/lib/prisma";
-import { getReviewPlan, isReviewDue } from "@/lib/review-schedule";
-import type { ReviewRecord } from "@/lib/review-schedule";
+import { findDueReviewEntries } from "@/lib/review-due";
 
-/** 参与复习计划的作答结果（未作答的记录不影响计划） */
-const ANSWERED_RESULTS = ['correct', 'wrong'];
-const REVIEW_ITEM_BATCH_SIZE = 500;
+/** 复习卡片与顺序复习所需字段；不读取原图、动画等大字段，原图走图片接口懒加载 */
+const REVIEW_DUE_SELECT = {
+    id: true,
+    shortId: true,
+    seqNo: true,
+    subjectId: true,
+    questionText: true,
+    answerText: true,
+    analysis: true,
+    figureSvg: true,
+    figureSource: true,
+    figureScale: true,
+    figureAlign: true,
+    subQuestions: true,
+    masteryLevel: true,
+    masteryProbability: true,
+    masterySource: true,
+    createdAt: true,
+    updatedAt: true,
+    hasFigure: true,
+    questionType: true,
+    mistakeStatus: true,
+    knowledgePoints: true,
+    difficultyStars: true,
+    tags: { select: { name: true } },
+    _count: PRACTICE_RECORD_COUNT,
+} satisfies Prisma.ErrorItemSelect;
 
 const logger = createLogger('api:review:due');
 
@@ -25,6 +49,7 @@ async function handleGet(req: Request, { user }: AuthenticatedContext) {
         subjectId: searchParams.get("subjectId") ?? undefined,
         page: searchParams.get("page") ?? undefined,
         pageSize: searchParams.get("pageSize") ?? undefined,
+        countOnly: searchParams.get("countOnly") ?? undefined,
     });
     if (!parsedQuery.success) {
         return badRequest("Invalid query parameters");
@@ -32,55 +57,34 @@ async function handleGet(req: Request, { user }: AuthenticatedContext) {
     const { subjectId } = parsedQuery.data;
     const page = Math.max(1, parsedQuery.data.page ?? 1);
     const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(MIN_PAGE_SIZE, parsedQuery.data.pageSize ?? DEFAULT_PAGE_SIZE));
+    const countOnly = parsedQuery.data.countOnly === 'true';
 
     try {
         const timeZone = getAppTimeZone();
-        const now = new Date();
         const masteryThreshold = await getMasteryThreshold(user.id);
-        const due: { id: string; plan: ReturnType<typeof getReviewPlan> }[] = [];
-        // 作答记录单独平铺查询，并按错题分批读取，避免一次把所有用户历史和父级 ID 放进内存/SQL 参数。
-        for (let skip = 0; ; skip += REVIEW_ITEM_BATCH_SIZE) {
-            const candidates = await prisma.errorItem.findMany({
-                where: { userId: user.id, ...(subjectId ? { subjectId } : {}) },
-                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-                skip,
-                take: REVIEW_ITEM_BATCH_SIZE,
-                select: { id: true, createdAt: true },
-            });
-            if (candidates.length === 0) break;
+        const due = await findDueReviewEntries(user.id, { subjectId, timeZone });
 
-            const answeredRecords = await prisma.practiceRecord.findMany({
-                where: { userId: user.id, errorItemId: { in: candidates.map((item) => item.id) }, result: { in: ANSWERED_RESULTS } },
-                select: { errorItemId: true, result: true, createdAt: true },
-                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-            });
-
-            const recordsByItem = new Map<string, ReviewRecord[]>();
-            for (const { errorItemId, result, createdAt } of answeredRecords) {
-                if (!errorItemId) continue;
-                const records = recordsByItem.get(errorItemId) ?? [];
-                records.push({ result, createdAt });
-                recordsByItem.set(errorItemId, records);
-            }
-
-            for (const item of candidates) {
-                const plan = getReviewPlan(item.createdAt, recordsByItem.get(item.id) ?? [], timeZone);
-                if (isReviewDue(plan, timeZone, now)) due.push({ id: item.id, plan });
-            }
-            if (candidates.length < REVIEW_ITEM_BATCH_SIZE) break;
+        const totalPages = Math.ceil(due.length / pageSize);
+        // 首页角标只需数量：跳过详情查询，响应体积 < 1KB
+        if (countOnly) {
+            return NextResponse.json({ items: [], total: due.length, page, pageSize, totalPages });
         }
-        due.sort((a, b) => a.plan.nextReviewAt!.getTime() - b.plan.nextReviewAt!.getTime());
 
         const pageEntries = due.slice((page - 1) * pageSize, page * pageSize);
-        const items = await prisma.errorItem.findMany({
-            where: { id: { in: pageEntries.map(({ id }) => id) } },
-            include: {
-                subject: true,
-                tags: true,
-                _count: PRACTICE_RECORD_COUNT,
-            },
-        });
+        const pageIds = pageEntries.map(({ id }) => id);
+        const [items, imageRows] = await Promise.all([
+            prisma.errorItem.findMany({
+                where: { id: { in: pageIds } },
+                select: REVIEW_DUE_SELECT,
+            }),
+            // 只查 id 判断原图是否存在，不读取 base64 内容
+            prisma.errorItem.findMany({
+                where: { id: { in: pageIds }, originalImageUrl: { not: '' } },
+                select: { id: true },
+            }),
+        ]);
         const itemById = new Map(items.map((item) => [item.id, item]));
+        const imageIds = new Set(imageRows.map((row) => row.id));
 
         return NextResponse.json({
             items: pageEntries.flatMap(({ id, plan }) => {
@@ -89,7 +93,8 @@ async function handleGet(req: Request, { user }: AuthenticatedContext) {
                 const { _count, ...item } = found;
                 return [{
                     ...item,
-                    masteryStatus: masteryStatusOf(_count.practiceRecords, item.masteryProbability, masteryThreshold),
+                    hasOriginalImage: imageIds.has(id),
+                    masteryStatus: masteryStatusOf(_count.practiceRecords, item.masteryProbability, masteryThreshold, item.masterySource, item.masteryLevel),
                     reviewStage: plan.stage,
                     nextReviewAt: plan.nextReviewAt,
                 }];
@@ -97,7 +102,7 @@ async function handleGet(req: Request, { user }: AuthenticatedContext) {
             total: due.length,
             page,
             pageSize,
-            totalPages: Math.ceil(due.length / pageSize),
+            totalPages,
         });
     } catch (error) {
         logger.error({ error }, 'Failed to list due reviews');

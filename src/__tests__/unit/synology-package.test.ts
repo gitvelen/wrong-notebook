@@ -42,22 +42,27 @@ describe('synology package', () => {
         expect(compose).toContain('"39300:3000"');
     });
 
-    it('INFO 依赖 Container Manager，且不声明 adminport', () => {
+    it('INFO 依赖 Container Manager，并声明套件中心的打开入口与展示名称', () => {
         const info = parseInfo();
         expect(info.package).toBe('wrongnotebook');
+        expect(info.displayname).toBe('小马错题本');
+        expect(info.displayname_chs).toBe('小马错题本');
+        expect(info.displayname_enu).toBe('PonyNote');
         expect(info.os_min_ver).toBe('7.2.1-69057');
         expect(info.install_dep_packages).toBe('ContainerManager>=20.10.23-1432');
-        // 容器端口已由 Container Manager 登记，再声明 adminport 会在重装时报端口冲突
-        expect(info.adminport).toBeUndefined();
+        // 打开按钮直达容器映射的 39300；主菜单图标仍由 dsmuidir 提供
+        expect(info.adminprotocol).toBe('http');
+        expect(info.adminport).toBe('39300');
+        expect(info.adminurl).toBe('/');
         expect(info.dsmuidir).toBe('ui');
     });
 
-    it('主菜单入口指向服务端口，图标齐全', () => {
+    it('主菜单入口指向服务端口，标题和图标齐全', () => {
         const config = JSON.parse(read('package/ui/config')) as {
-            '.url': Record<string, { type: string; protocol: string; port: string; url: string }>;
+            '.url': Record<string, { title?: string; type: string; protocol: string; port: string; url: string }>;
         };
         const app = config['.url'][parseInfo().dsmappname];
-        expect(app).toMatchObject({ type: 'url', protocol: 'http', port: '39300', url: '/' });
+        expect(app).toMatchObject({ title: '小马错题本', type: 'url', protocol: 'http', port: '39300', url: '/' });
         for (const size of [16, 24, 32, 48, 64, 72, 256]) {
             expect(fs.existsSync(path.join(root, `package/ui/images/icon_${size}.png`))).toBe(true);
         }

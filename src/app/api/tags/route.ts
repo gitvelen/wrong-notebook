@@ -12,6 +12,7 @@ import type { AuthenticatedContext } from '@/lib/api-handler';
 import { createTagSchema, deleteTagQuerySchema } from '@/lib/schemas/tags';
 import { createLogger } from '@/lib/logger';
 import type { KnowledgeTag } from '@prisma/client';
+import { getNotebookRole } from '@/lib/notebook-access';
 
 const logger = createLogger('api:tags');
 
@@ -68,6 +69,7 @@ async function handleGet(request: NextRequest, { user }: AuthenticatedContext) {
     const tagSet = searchParams.get('tagSet') || 'default';
     const flat = searchParams.get('flat') === 'true';
     const tagSetsOnly = searchParams.get('tagSetsOnly') === 'true';
+    const notebookId = searchParams.get('notebookId')?.trim();
 
     // 只查询可用标签体系列表
     if (tagSetsOnly) {
@@ -83,7 +85,17 @@ async function handleGet(request: NextRequest, { user }: AuthenticatedContext) {
         return NextResponse.json({ error: 'Subject is required' }, { status: 400 });
     }
 
-    // 获取系统标签 + 当前用户的自定义标签
+    // 共享错题本的自定义标签属于所有者，按 notebookId 一并读取；成员自己的标签仍可选
+    let ownerTagUserId: string | null = null;
+    if (notebookId) {
+        if (!(await getNotebookRole(user.id, notebookId))) {
+            return NextResponse.json({ error: 'Not authorized to access this notebook' }, { status: 403 });
+        }
+        const notebook = await prisma.subject.findUnique({ where: { id: notebookId }, select: { userId: true } });
+        if (notebook && notebook.userId !== user.id) ownerTagUserId = notebook.userId;
+    }
+
+    // 获取系统标签 + 当前用户（及共享错题本所有者）的自定义标签
     const tags = await prisma.knowledgeTag.findMany({
         where: {
             subject,
@@ -91,6 +103,7 @@ async function handleGet(request: NextRequest, { user }: AuthenticatedContext) {
             OR: [
                 { isSystem: true },
                 { userId: user.id },
+                ...(ownerTagUserId ? [{ userId: ownerTagUserId }] : []),
             ],
         },
         orderBy: [
@@ -100,13 +113,13 @@ async function handleGet(request: NextRequest, { user }: AuthenticatedContext) {
     });
 
     if (flat) {
-        // 返回扁平列表 (仅叶子节点，即实际的知识点)
-        const leafTags = tags.filter(t =>
-            !tags.some(other => other.parentId === t.id)
-        );
+        // 返回扁平列表 (仅叶子节点，即实际的知识点)：先建父节点集合与 id 映射，整体 O(N)
+        const parentIds = new Set(tags.map(t => t.parentId).filter((id): id is string => id !== null));
+        const byId = new Map(tags.map(t => [t.id, t]));
+        const leafTags = tags.filter(t => !parentIds.has(t.id));
         return NextResponse.json({
             tags: leafTags.map(t => {
-                const parent = t.parentId ? tags.find(p => p.id === t.parentId) : null;
+                const parent = t.parentId ? byId.get(t.parentId) : null;
                 return {
                     id: t.id,
                     name: t.name,

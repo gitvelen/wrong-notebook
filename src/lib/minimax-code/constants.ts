@@ -2,6 +2,8 @@
  * MiniMax Code 渠道的常量与配置类型。本文件不依赖 Node 模块，前端设置界面也会引用。
  */
 
+import type { ThinkingLevel } from '../ai/thinking-level';
+
 /** MiniMax Code 的两个站点：中国大陆站与国际站，登录凭据互不通用 */
 export type MiniMaxCodeSite = 'cn' | 'global';
 
@@ -24,14 +26,14 @@ export const MINIMAX_CODE_SITES: Record<MiniMaxCodeSite, MiniMaxCodeSiteConfig> 
         agentBase: 'https://agent.minimax.cn',
         llmBaseUrl: 'https://agent.minimax.cn/mavis/api/v1/llm',
         defaultModel: 'MiniMax-M3.1-Flash',
-        models: ['MiniMax-M3.1-Flash', 'MiniMax-M3', 'MiniMax-M2.7-highspeed', 'MiniMax-M2.7'],
+        models: ['MiniMax-M3.1-Flash', 'DeepSeek-Flash', 'MiniMax-M4', 'MiniMax-M3', 'MiniMax-M2.7-highspeed', 'MiniMax-M2.7'],
     },
     global: {
         accountBase: 'https://account.minimax.io',
         agentBase: 'https://agent.minimax.io',
         llmBaseUrl: 'https://agent.minimax.io/mavis/api/v1/llm',
         defaultModel: 'MiniMax-M3.1-Flash',
-        models: ['MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview', 'MiniMax-M3', 'MiniMax-M2.7-highspeed', 'MiniMax-M2.7'],
+        models: ['MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview', 'DeepSeek-Flash', 'MiniMax-M4', 'MiniMax-M3', 'MiniMax-M2.7-highspeed', 'MiniMax-M2.7'],
     },
 };
 
@@ -66,4 +68,6 @@ export interface MiniMaxCodeConfig {
     model?: string;
     /** 每日自动签到，默认开启 */
     autoCheckin?: boolean;
+    /** 思考等级；空表示沿用服务端默认 */
+    thinkingLevel?: ThinkingLevel;
 }

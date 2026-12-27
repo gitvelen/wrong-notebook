@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { apiClient } from "@/lib/api-client";
 import { frontendLogger } from "@/lib/frontend-logger";
 import { fetchConfirmBeforeImport } from "@/lib/import/question-import";
+import { USER_PREFERENCE_CHANGED_EVENT } from "@/components/settings/user-preference-switch";
 import type { ProgressStatus } from "@/components/ui/progress-feedback";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useImageImportFlow } from "@/lib/hooks/use-image-import-flow";
@@ -32,6 +33,10 @@ interface QuestionImportOptions {
     fixedSubjectId?: string;
     /** 拍照录入时用户填写的错题来源（选填） */
     source?: string | null;
+    /** 强制免确认直接入库（手机端默认开启） */
+    forceAutoImport?: boolean;
+    /** 静默模式：正常识别与入库不弹出状态卡，仅异常（失败/重复）时展示 */
+    silentOnSuccess?: boolean;
 }
 
 /**
@@ -39,7 +44,7 @@ interface QuestionImportOptions {
  * 上传完成后不再遮挡页面：识别在服务端继续，可离开页面，结果在状态卡和「识别任务」中取回。
  * 文字解题仍在请求内完成。首页与错题本的添加错题页共用。
  */
-export function useQuestionImport({ logPrefix, analyzeSubjectId, importSubjectId, textNotebook, fixedSubjectId, source }: QuestionImportOptions) {
+export function useQuestionImport({ logPrefix, analyzeSubjectId, importSubjectId, textNotebook, fixedSubjectId, source, forceAutoImport = false, silentOnSuccess = false }: QuestionImportOptions) {
     const { t, language } = useLanguage();
     const saver = useQuestionSaver(logPrefix);
     const [analysisStep, setAnalysisStep] = useState<ProgressStatus>('idle');
@@ -54,15 +59,20 @@ export function useQuestionImport({ logPrefix, analyzeSubjectId, importSubjectId
     const aiTimeout = config?.timeouts?.analyze || DEFAULT_AI_TIMEOUT;
     const safetyTimeout = aiTimeout + 10000;
 
+    const effectiveConfirmBeforeImport = forceAutoImport ? false : confirmBeforeImport;
+
     const textFlow = useTextImportFlow({
         logPrefix, t, language, analyzeSubjectId, importSubjectId, textNotebook, fixedSubjectId,
-        confirmBeforeImport, aiTimeout,
+        confirmBeforeImport: effectiveConfirmBeforeImport, aiTimeout,
         setAnalysisStep, clearSaveError: () => saver.setSaveError(null),
     });
 
     const imageFlow = useImageImportFlow({
         logPrefix, t, language, analyzeSubjectId, fixedSubjectId,
-        confirmBeforeImport, importSubjectId,
+        confirmBeforeImport: effectiveConfirmBeforeImport,
+        forceAutoImport,
+        silentOnSuccess,
+        importSubjectId,
         source,
         setAnalysisStep,
         setPendingTaskId,
@@ -77,6 +87,18 @@ export function useQuestionImport({ logPrefix, analyzeSubjectId, importSubjectId
             .then(setConfig)
             .catch(err => frontendLogger.error(logPrefix, 'Failed to fetch config', { error: err }));
     }, [logPrefix]);
+
+    // 设置弹窗内切换「导入前人工确认」后立即同步到当前录入页，无需刷新页面
+    useEffect(() => {
+        const onPreferenceChanged = (event: Event) => {
+            const detail = (event as CustomEvent<{ field?: string; value?: unknown }>).detail;
+            if (detail?.field === "confirmBeforeImport" && typeof detail.value === "boolean") {
+                setConfirmBeforeImport(detail.value);
+            }
+        };
+        window.addEventListener(USER_PREFERENCE_CHANGED_EVENT, onPreferenceChanged);
+        return () => window.removeEventListener(USER_PREFERENCE_CHANGED_EVENT, onPreferenceChanged);
+    }, []);
 
     // 保留按阶段计时的超时兜底，进度估值和已用时间由提示组件统一维护。
     useEffect(() => {
@@ -103,9 +125,11 @@ export function useQuestionImport({ logPrefix, analyzeSubjectId, importSubjectId
     };
 
     return {
+        confirmBeforeImport: effectiveConfirmBeforeImport,
         step: textFlow.step, cancelReview: textFlow.cancelReview,
         saveError: saver.saveError, dismissSaveError: saver.dismissSaveError,
         analysisStep, setAnalysisStep, isBusy: analysisStep !== 'idle',
+        cancelAnalysis: textFlow.canCancelText ? textFlow.cancelTextAnalysis : undefined,
         parsedData: textFlow.parsedData, currentImage: textFlow.currentImage, aiTimeout,
         croppingImage: imageFlow.croppingImage, isCropperOpen: imageFlow.isCropperOpen,
         closeCropper: imageFlow.closeCropper,
@@ -113,6 +137,15 @@ export function useQuestionImport({ logPrefix, analyzeSubjectId, importSubjectId
         batchImages: imageFlow.batchImages, closeBatch: imageFlow.closeBatch,
         completedStages: imageFlow.completedStages,
         pendingTask: pendingTaskId ? pending.task : null,
+        /** 静默模式下仅在识别失败、命中重复题或需要人工校对时才展示任务卡片 */
+        showPendingTaskCard: Boolean(
+            pendingTaskId && pending.task && (
+                !silentOnSuccess ||
+                pending.task.status === "failed" ||
+                pending.task.status === "review" ||
+                pending.task.duplicate
+            ),
+        ),
         refreshPendingTask: pending.refresh,
         dismissPendingTask: () => setPendingTaskId(null),
         selectImage: imageFlow.selectImage,
@@ -124,6 +157,9 @@ export function useQuestionImport({ logPrefix, analyzeSubjectId, importSubjectId
         autoSplitImage: imageFlow.autoSplitImage,
         creatingBatch: textFlow.creatingBatch,
         parts: imageFlow.parts,
+        partControls: imageFlow.partControls,
+        partEditor: imageFlow.partEditor,
+        continueFile: imageFlow.continueFile,
         addPart: imageFlow.addPart,
         finishParts: imageFlow.finishParts,
         discardParts: imageFlow.discardParts,

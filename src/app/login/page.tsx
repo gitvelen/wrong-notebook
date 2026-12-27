@@ -1,10 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { signIn } from "next-auth/react";
+import { getSession, signIn } from "next-auth/react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AuthShell } from "@/components/auth-shell";
 import { SetupGuide } from "@/components/initialize/setup-guide";
@@ -31,12 +33,16 @@ export default function LoginPage() {
             const res = await fetch("/api/register/status");
             const data = await res.json();
             setAllowRegistration(data.allowRegistration === true);
-            setInitialized(data.initialized !== false);
+            const isInit = data.initialized !== false;
+            setInitialized(isInit);
+            if (!isInit) {
+                router.replace("/initialize");
+            }
         } catch (error) {
             frontendLogger.error('[Login]', 'Failed to check registration status', { error });
             setAllowRegistration(false); // 无法确认时按关闭处理，不显示可能打不开的注册入口
         }
-    }, []);
+    }, [router]);
 
     useEffect(() => {
         // eslint-disable-next-line react-hooks/set-state-in-effect -- 数据请求：进入页面时获取是否开放注册
@@ -57,10 +63,34 @@ export default function LoginPage() {
 
             if (result?.error === TOO_MANY_ATTEMPTS) {
                 setError(t.auth?.login?.tooManyAttempts || 'Too many failed attempts, please try again later');
-            } else if (result?.error) {
+            } else if (result?.error || result?.ok === false) {
                 setError(t.auth?.login?.failed || 'Login failed');
             } else {
-                router.push("/");
+                // 管理员开启本人错题本时直接进入学习首页，否则进入管理后台；学生落在学习首页
+                const session = await getSession();
+                if (!session?.user) {
+                    setError(
+                        t.auth?.login?.cookieBlocked
+                        || 'Sign-in succeeded, but the browser did not save the session cookie. Check HTTP/HTTPS and NEXTAUTH_URL settings, or allow cookies.',
+                    );
+                    return;
+                }
+                let targetPath = "/";
+                if (session.user.role === "admin") {
+                    targetPath = "/admin";
+                    try {
+                        const userRes = await fetch("/api/user");
+                        if (userRes.ok) {
+                            const userData = await userRes.json() as { adminOwnNotebookEnabled?: boolean };
+                            if (userData.adminOwnNotebookEnabled === true) {
+                                targetPath = "/";
+                            }
+                        }
+                    } catch {
+                        // 查询失败时回退到默认管理后台路径
+                    }
+                }
+                router.push(targetPath);
                 router.refresh();
             }
         } catch {
@@ -79,7 +109,14 @@ export default function LoginPage() {
                     </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                    {!initialized && <SetupGuide />}
+                    {!initialized ? (
+                        <div className="space-y-4">
+                            <SetupGuide />
+                            <Button asChild size="lg" className="w-full" data-testid="go-initialize-button">
+                                <Link href="/initialize">{t.auth.initialize.goInitialize}</Link>
+                            </Button>
+                        </div>
+                    ) : (
                     <form onSubmit={handleSubmit} className="space-y-4">
                         <div className="space-y-2">
                             <label htmlFor="email" className="text-sm font-medium">
@@ -91,6 +128,10 @@ export default function LoginPage() {
                                 type="email"
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
+                                autoComplete="email"
+                                autoCapitalize="none"
+                                autoCorrect="off"
+                                spellCheck={false}
                                 required
                             />
                         </div>
@@ -98,12 +139,15 @@ export default function LoginPage() {
                             <label htmlFor="password" className="text-sm font-medium">
                                 {t.auth?.password || 'Password'}
                             </label>
-                            <Input
+                            <PasswordInput
                                 id="password"
                                 name="password"
-                                type="password"
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
+                                autoComplete="current-password"
+                                autoCapitalize="none"
+                                autoCorrect="off"
+                                spellCheck={false}
                                 required
                             />
                         </div>
@@ -117,6 +161,7 @@ export default function LoginPage() {
                         </Button>
                         <LoginHelp allowRegistration={allowRegistration} />
                     </form>
+                    )}
                 </CardContent>
             </Card>
         </AuthShell>

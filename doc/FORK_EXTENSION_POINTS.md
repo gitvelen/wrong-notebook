@@ -13,7 +13,7 @@ fork 项目可在此文件中：
 - **替换品牌图标**：修改 `APP_BRAND.iconSrc`，无需改动 `src/components/app-shell.tsx`。
 - **新增翻译 key**：在 `src/lib/i18n/zh.ts` 与 `src/lib/i18n/en.ts` 的 `nav` 节（中英文同步）中添加对应 key。
 
-移动端底部导航使用 `MOBILE_NAV_ITEMS`（`NAV_ITEMS` 的 4 项子集：录入、错题本、练习、统计），列数按其长度自动计算，无需手工调整样式；复习/试卷/真题库在手机上从练习页顶部的快捷入口进入，桌面端顶部导航仍显示全部 `NAV_ITEMS`。修改底部入口时同步维护 `MOBILE_NAV_ITEMS`。
+移动端底部导航使用 `MOBILE_NAV_ITEMS`（`getMobileNavItems()` 生成的 5 项：录入、错题本、练习、第 4 项、统计），列数按其长度自动计算，无需手工调整样式；第 4 项按用户偏好 `mobileNavFourth` 在试卷（默认）与复习之间切换，真题库在手机上从练习页顶部的快捷入口进入，桌面端顶部导航仍显示全部 `NAV_ITEMS`。修改底部入口时同步维护 `getMobileNavItems()` 与 `MOBILE_NAV_ITEMS`。
 
 纯函数 `isBarePath(pathname)` 与 `findActiveNavKey(pathname)` 已导出供测试和外部使用。
 
@@ -117,14 +117,14 @@ BACKUP_EXTENSIONS.push(bankMeta);
 
 文件：`src/lib/exam/exam-sources.ts`
 
-「举一反三」与「原题直出」两种模式的选题逻辑可插拔：上游默认注册 `error-items`（从错题本按掌握情况与抽题规则选题），fork 项目可注册自己的 provider（如按知识点×题型×难度配比从 AI 题库选题），复用后续的出题、打印、成绩记录流程。
+「举一反三」与「原题直出」两种模式的选题逻辑可插拔：上游默认注册 `error-items`（从错题本按掌握情况与抽题规则选题）与 `question-bank`（从全站共享真题库按错题本学段/学科、知识点、题型与难度选题），fork 项目可注册自己的 provider（如按知识点×题型×难度配比从 AI 题库选题），复用后续的出题、打印、成绩记录流程。
 
 ```ts
 import type { ExamSourceProvider } from "@/lib/exam/exam-sources";
 import { registerExamSourceProvider } from "@/lib/exam/exam-sources";
 
 const bankProvider: ExamSourceProvider = {
-    key: "question-bank",
+    key: "ai-bank",
     select: async (userId, selection) => {
         // 按 fork 项目的规则选题，返回与默认实现相同结构的原题列表
         // 每项需包含 { id, shortId, questionText?, practiceCount, inExam }
@@ -139,11 +139,11 @@ registerExamSourceProvider(bankProvider);
 
 ```ts
 // POST /api/exams
-{ "subjectIds": ["..."], "scope": "unmastered", "count": 10, "difficulty": "hard", "source": "question-bank" }
+{ "subjectIds": ["..."], "scope": "unmastered", "count": 10, "difficulty": "hard", "source": "ai-bank" }
 ```
 
 - `source` 缺省为 `error-items`（错题本来源），未注册的 source 返回 `VALIDATION_ERROR`（`code: invalid_source`）。
-- `source` 目前不持久化到试卷：重试失败题目时不重新选题，只重新生成已有题目的答案，因此不影响现有流程；如需在后续流程（如打印、成绩分析）中感知来源，fork 项目需自行扩展。
+- `source` 不单独持久化到试卷；真题库来源会把题库题目 ID 快照到每道 `ExamQuestion.bankQuestionId`，生成失败重试时按该 ID 重新读取题库题目，题库删除后标记 `SOURCE_DELETED`。fork 项目如需在打印、成绩分析中区分来源，可据此扩展。
 
 ## 题目保存钩子
 
@@ -176,6 +176,31 @@ registerQuestionSaveHook(myHook);
 - 钩子在事务内运行，执行时间直接拉长事务持有时间；**不要在钩子里调用外部网络或执行耗时计算**，只做同库的数据写入。
 - 进程内按注册顺序依次执行；`clearQuestionSaveHooksForTest` 仅供测试清空注册表。
 
+## 错题本创建钩子
+
+文件：`src/lib/notebook-hooks.ts`
+
+fork 项目可在新建错题本（`Subject`）后同步执行自定义逻辑（如自动为家长/管理员建立 `NotebookShare` 共享关系），无需改动 `src/app/api/notebooks/route.ts`：
+
+```ts
+import type { NotebookCreateHook } from "@/lib/notebook-hooks";
+import { registerNotebookCreateHook } from "@/lib/notebook-hooks";
+
+const autoShareHook: NotebookCreateHook = async (event) => {
+    // event: { userId, subjectId, name, stage, subjectKey, origin }
+    await shareNotebookWithParent(event.userId, event.subjectId);
+};
+
+registerNotebookCreateHook(autoShareHook);
+```
+
+触发时机与错误处理语义：
+
+- `POST /api/notebooks` 手动创建错题本成功后触发，`origin` 为 `"manual"`。
+- `GET /api/notebooks` 首次自动初始化默认错题本（数学/英语）后，为每个新建错题本依次触发，`origin` 为 `"auto-default"`。
+- 钩子在错题本入库**之后**按注册顺序执行；单个钩子抛出异常时仅记录 `logger.error` 并继续执行后续钩子，不会影响用户正常的错题本创建主流程。
+- `clearNotebookCreateHooksForTest` 仅供测试清空注册表。
+
 ## AI 账户：额度、AI 配置与用量
 
 文件：`src/lib/ai/account.ts`（接口）、`src/lib/ai/account-default.ts`（默认实现）
@@ -188,6 +213,18 @@ AI 调用前的额度判断、每个用户使用的 AI 配置、每次补全的�
 | `resolveConfig(scope)` | 每次 `getAIService({ userId, kind })` | 返回 `null`，使用全站配置 |
 | `record(scope, provider, event)` | 每次补全结束（成功或失败） | 写入 `AiCompletion` |
 | `onUserDeleted(userId)` | 自助注销、管理员删除用户、系统初始化删除用户成功之后 | 无操作 |
+| `getCapabilities?(userId)` | `GET /api/account/capabilities`（前端查询当前用户可见性标志与扩展元数据） | 未实现，接口返回 `{}` |
+
+### 账号扩展能力与前端可见性
+
+- 接口：`GET /api/account/capabilities`（需登录，未登录返回 401）。
+- 返回结构 `UserAccountCapabilities`：
+  - `hideAiSettings?: boolean`：为 `true` 时在设置弹窗中隐藏「AI 设置」标签页与内容（默认 `false`）。
+  - `hideSelfDelete?: boolean`：为 `true` 时在设置弹窗「危险操作」中隐藏账号自助注销入口（例如受控子账号由主账号管理，默认 `false`）。
+  - `meta?: Record<string, unknown>`：透传给下游扩展前端组件的只读元数据（如套餐名、家庭角色标识）。
+- 容错：若 `getCapabilities` 抛出异常，接口记录 `logger.warn` 并降级返回 `{}`，不影响界面加载。
+- 前端消费：通过 `src/lib/hooks/use-account-capabilities.ts`（`useAccountCapabilities()`，按用户 ID 缓存并去重并发请求）获取。
+- 顶栏扩展插槽：参照 `AI_ACCOUNT_EXTENSION` 模式，可通过环境变量 `APP_SHELL_EXTENSION=src/extensions/local/app-shell.tsx`（虚拟模块 `@wrong-notebook/app-shell-extension`，默认空实现见 `src/lib/app-shell-extension-default.tsx`）导出 `getExtraNavItems(capabilities)` 与 `AppShellHeaderExtension({ capabilities })`，在不修改 `src/components/app-shell.tsx` 的前提下向顶栏注入额外导航项或账户状态徽标。
 
 约定：
 
@@ -227,7 +264,9 @@ AI_ACCOUNT_EXTENSION=src/extensions/local/ai-account.ts npm run build
 Docker 镜像构建时传入同名构建参数，实现文件需在构建上下文中（`src/extensions/local/` 未被 `.dockerignore` 排除）。构建完成后 standalone 目录会清理掉源码，实现的源文件不会进入最终镜像：
 
 ```bash
-docker build --build-arg AI_ACCOUNT_EXTENSION=src/extensions/local/ai-account.ts -t wrong-notebook-custom .
+docker build --build-arg AI_ACCOUNT_EXTENSION=src/extensions/local/ai-account.ts --build-arg APP_SHELL_EXTENSION=src/extensions/local/app-shell.tsx -t wrong-notebook-custom .
 ```
 
-`next.config.ts` 把模块 `@wrong-notebook/ai-account` 指向该文件，未设置时指向默认实现；替换只在构建时生效，修改后需重新构建。Vitest 始终使用默认实现。
+`next.config.ts` 把模块 `@wrong-notebook/ai-account` 指向该文件，未设置时指向默认实现；替换只在构建时生效，修改后需重新构建。账号扩展可用 `getCapabilities` 返回 `viewAs` 菜单与当前目标，用 `resolveActingUserId` 逐请求核验非管理员的代理关系。切换接口使用 `withUser(handler, { principalOnly: true })`，业务接口仍使用 `withUser` 返回的 `user`，`session` 保留登录主体。
+
+Vitest 始终使用默认实现。账号扩展可在 `resolveConfig` 的返回值里提供 `fetch`，统一控制 SDK 和直接请求的出站策略。

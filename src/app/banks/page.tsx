@@ -1,16 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useApiQuery } from "@/lib/hooks/use-api-query";
 import { useSession } from "next-auth/react";
 import { LibraryBig, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { BankDetail } from "@/components/banks/bank-detail";
 import { BankImportPanel } from "@/components/banks/bank-import-panel";
 import { SharedBankPicker } from "@/components/banks/shared-bank-picker";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { useLanguage } from "@/contexts/LanguageContext";
-import { apiClient } from "@/lib/api-client";
-import { frontendLogger } from "@/lib/frontend-logger";
 import { usePageTitle } from "@/lib/page-title";
 import type { QuestionBankSummary } from "@/lib/question-bank/types";
 import type { Notebook } from "@/types/api";
@@ -28,11 +28,20 @@ export default function BanksPage() {
     usePageTitle(t.banks.title);
     const { data: session } = useSession();
     const isAdmin = session?.user?.role === "admin";
-    const [banks, setBanks] = useState<QuestionBankSummary[]>([]);
-    const [notebooks, setNotebooks] = useState<Notebook[]>([]);
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const detailRef = useRef<HTMLElement>(null);
-    const [loading, setLoading] = useState(true);
+
+    const {
+        data: banksResponse,
+        error: banksError,
+        isLoading: loading,
+        refetch: refetchBanks,
+    } = useApiQuery<{ banks: QuestionBankSummary[] }>("/api/question-banks", { staleTime: 0 });
+    const { data: notebooksData } = useApiQuery<Notebook[]>("/api/notebooks", { staleTime: 0 });
+
+    const banks = banksResponse?.banks ?? [];
+    const notebooks = notebooksData ?? [];
+    const loadError = Boolean(banksError && !banksResponse);
 
     useEffect(() => {
         if (!selectedId) return;
@@ -43,25 +52,12 @@ export default function BanksPage() {
     }, [selectedId]);
 
     const fetchBanks = useCallback(async () => {
-        try {
-            const data = await apiClient.get<{ banks: QuestionBankSummary[] }>("/api/question-banks");
-            setBanks(data.banks);
-        } catch (error) {
-            frontendLogger.error('[Banks]', 'Failed to fetch question banks', { error });
-        } finally {
-            setLoading(false);
-        }
-    }, []);
+        await refetchBanks();
+    }, [refetchBanks]);
 
-    useEffect(() => {
-        void Promise.all([
-            // eslint-disable-next-line react-hooks/set-state-in-effect -- 数据请求：进入页面时读取题库
-            fetchBanks(),
-            apiClient.get<Notebook[]>("/api/notebooks").then(setNotebooks).catch((error) => {
-                frontendLogger.error('[Banks]', 'Failed to fetch notebooks', { error });
-            }),
-        ]);
-    }, [fetchBanks]);
+    const retryLoadBanks = () => {
+        void refetchBanks();
+    };
 
     return (
         <main className="mx-auto min-h-screen max-w-6xl px-4 py-6 md:px-8 md:py-8">
@@ -83,6 +79,14 @@ export default function BanksPage() {
                         <div className="flex justify-center py-6">
                             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
                         </div>
+                    ) : loadError ? (
+                        <div className="rounded-lg border p-4">
+                            <p className="font-medium">{t.banks.loadErrorTitle}</p>
+                            <p className="mt-1 text-sm text-muted-foreground">{t.banks.loadErrorDesc}</p>
+                            <Button variant="outline" size="sm" className="mt-3" onClick={retryLoadBanks}>
+                                {t.banks.loadErrorRetry}
+                            </Button>
+                        </div>
                     ) : banks.length === 0 ? (
                         <EmptyState icon={LibraryBig} title={t.banks.empty} />
                     ) : (
@@ -92,6 +96,7 @@ export default function BanksPage() {
                                     key={bank.id}
                                     type="button"
                                     onClick={() => setSelectedId(bank.id)}
+                                    aria-pressed={selectedId === bank.id}
                                     className={`rounded-lg border p-4 text-left transition-colors hover:bg-muted ${
                                         selectedId === bank.id ? "border-primary bg-muted" : "border-border"
                                     }`}
@@ -115,6 +120,7 @@ export default function BanksPage() {
                     <section ref={detailRef} className="scroll-mt-20 space-y-3">
                         <h2 className="text-lg font-semibold">{t.banks.detailTitle}</h2>
                         <BankDetail
+                            key={selectedId}
                             bankId={selectedId}
                             notebooks={notebooks}
                             onChanged={fetchBanks}

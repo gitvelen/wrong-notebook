@@ -146,7 +146,7 @@ For access by domain name, configure a reverse proxy under DSM **Control Panel �
 
 Use Container Station. The suggested data directory is `/share/Container/wrong-notebook`; Container Station's default shared folder is `Container`, so replace the path if you store data elsewhere.
 
-**Package install (recommended)**: install Container Station first, then choose `WrongNotebook-QNAP-<version>-x86_64.qpkg` (Intel / AMD models) or `-arm64.qpkg` (64-bit ARM models) under App Center → **Manual Install**. The package loads the bundled image of the same version (no image download needed), generates `NEXTAUTH_SECRET`, maps host port `39300` to container `3000`, and stores data at `/share/Container/wrong-notebook/{data,config}`; the App Center open link opens the app, and the first start shows the admin setup page. Upgrading the package recreates the container from the new image and keeps data; uninstalling keeps the data directory.
+**Package install (recommended)**: install Container Station first, then choose `WrongNotebook-QNAP-<version>-x86_64.qpkg` (Intel / AMD models) or `-arm64.qpkg` (64-bit ARM models) under App Center → **Manual Install**. The package loads the bundled image of the same version (no image download needed), generates `NEXTAUTH_SECRET`, maps host port `39300` to container `3000`, and stores data at `/share/Container/wrong-notebook/{data,config}` (falls back to `/share/Public/wrong-notebook` when the Container shared folder is absent); the App Center open link opens the app, and the first start shows the admin setup page. Upgrading the package recreates the container from the new image and keeps data; uninstalling keeps the data directory.
 
 Manual container method:
 
@@ -193,7 +193,7 @@ The reverse proxy should forward `X-Real-IP` or `X-Forwarded-For`, because faile
 The app also provides built-in HTTPS; see [`docker-compose.https.yml`](https://github.com/margrop/wrong-notebook/blob/main/docker-compose.https.yml) in the repository:
 
 - Set `HTTPS_ENABLED=true`, `CERT_DOMAIN` and the correct `NEXTAUTH_URL`.
-- Map container port `443` and mount the certificate directory at `/app/certs`.
+- Map host port `443` to the container's unprivileged port `8443`, and mount the certificate directory at `/app/certs`.
 - Custom certificates must be named `cert.pem` and `key.pem`; if they are missing, the startup script tries to generate a self-signed certificate.
 
 Clients must be set up to trust a self-signed certificate. HTTPS is one of the requirements for screenshots, and mobile browsers may still not support `getDisplayMedia()`. See the [HTTPS setup guide](https://github.com/margrop/wrong-notebook/blob/main/doc/HTTPS_SETUP.md) for details.
@@ -232,10 +232,10 @@ Every release on [Releases](https://github.com/margrop/wrong-notebook/releases) 
 | Platform | Installation | Default data directory |
 | --- | --- | --- |
 | npm | `npm install -g wrong-notebook`, then run `wrong-notebook --port 3000` (requires Node.js 22.15 or later) | `~/.wrong-notebook` |
-| Windows | `WrongNotebook-Win-Setup-<version>-x64.exe` or the install-free `Portable` build | `%APPDATA%\WrongNotebook\data` |
-| macOS | `WrongNotebook-Mac-<version>-arm64.dmg` (Apple silicon) or `-x64.dmg` (Intel) | `~/Library/Application Support/WrongNotebook/data` |
-| Linux | `WrongNotebook-Linux-<version>-<arch>.AppImage` or `.deb` | `~/.config/WrongNotebook/data` |
-| fnOS | Install Node.js v24 from the app center first, then install `WrongNotebook-FnOS-<version>-x86.fpk` or `-arm.fpk` manually and set the admin email and password in the install wizard | App data directory `@appdata/wrongnotebook` |
+| Windows | `WrongNotebook-Win-Setup-<version>-x64.exe`, the install-free `Portable` build, Scoop (`scoop bucket add margrop https://github.com/margrop/scoop-bucket && scoop install margrop/wrong-notebook`), or WinGet (`winget install margrop.WrongNotebook`) | `%APPDATA%\WrongNotebook\data` |
+| macOS | `WrongNotebook-Mac-<version>-arm64.dmg` (Apple silicon), `-x64.dmg` (Intel), or Homebrew (`brew install --cask --no-quarantine margrop/tap/wrong-notebook`) | `~/Library/Application Support/WrongNotebook/data` |
+| Linux | `WrongNotebook-Linux-<version>-<arch>.AppImage`, `.deb`, or Debian / Ubuntu APT repository (`https://www.ponynote.com/apt`, package `wrong-notebook-desktop`) | `~/.config/WrongNotebook/data` |
+| fnOS | Install Node.js v24 from the app center first, then install `WrongNotebook-FnOS-<version>-x86.fpk` or `-arm.fpk` manually and set the admin email and password in the install wizard | App data directory `@appdata/com.margrop.wrongnotebook` |
 | Android phone / tablet (standalone) | Install `WrongNotebook-Android-Phone-<version>.apk` or `WrongNotebook-Android-Tablet-<version>.apk` | App-private directory, removed on uninstall |
 | Android phone / tablet (client) | Install `WrongNotebook-Android-Client-Phone-<version>.apk` or `-Client-Tablet-<version>.apk` and enter the server address on first launch | Stores no data; connects to a deployed server |
 
@@ -250,4 +250,4 @@ xattr -cr /Applications/WrongNotebook.app
 codesign --force --deep --sign - /Applications/WrongNotebook.app
 ```
 
-The Android standalone edition runs the server on the phone with no separate deployment and needs a 64-bit ARM device on Android 8.0 or later; both Android editions need Android System WebView 111 or later; the Android client edition is only a shell that connects to a server, which must first be deployed with one of the methods above. See [INSTALL_PACKAGES.md](https://github.com/margrop/wrong-notebook/blob/main/doc/INSTALL_PACKAGES.md) for details.
+The Android standalone edition runs the server on the phone with no separate deployment and needs a 64-bit ARM device on Android 8.0 or later and supports Android 15+ devices with 16 KB memory pages; both Android editions need Android System WebView 111 or later; the Android client edition is only a shell that connects to a server, which must first be deployed with one of the methods above. See [INSTALL_PACKAGES.md](https://github.com/margrop/wrong-notebook/blob/main/doc/INSTALL_PACKAGES.md) for details.

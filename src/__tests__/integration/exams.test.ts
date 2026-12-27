@@ -3,6 +3,7 @@
  */
 import { NextResponse } from 'next/server';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { masteryStatusWhere } from '@/lib/mastery-status';
 import type { ExamSelection } from '@/lib/exam/exam';
 
 const mocks = vi.hoisted(() => {
@@ -16,8 +17,9 @@ const mocks = vi.hoisted(() => {
         user: { findUnique: vi.fn() },
         subject: { findMany: vi.fn() },
         errorItem: { findMany: vi.fn() },
-        examPaper: { create: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn(), delete: vi.fn() },
+        examPaper: { create: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), count: vi.fn(), update: vi.fn(), delete: vi.fn() },
         examQuestion: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+        bankQuestion: { findMany: vi.fn(), findUnique: vi.fn() },
         practiceRecord: { updateMany: vi.fn() },
         transaction: vi.fn(async (arg: ((client: typeof tx) => Promise<unknown>) | Promise<unknown>[]) => (
             Array.isArray(arg) ? Promise.all(arg) : arg(tx)
@@ -36,7 +38,9 @@ vi.mock('@/lib/prisma', () => ({
         errorItem: mocks.errorItem,
         examPaper: mocks.examPaper,
         examQuestion: mocks.examQuestion,
+        bankQuestion: mocks.bankQuestion,
         practiceRecord: mocks.practiceRecord,
+        customQuestionType: { findMany: vi.fn(async () => []) },
         $transaction: mocks.transaction,
     },
 }));
@@ -70,8 +74,12 @@ describe('/api/exams', () => {
         vi.clearAllMocks();
         resetBackgroundTasksForTest();
         mocks.user.findUnique.mockResolvedValue({ id: 'user-1' });
+        mocks.examPaper.count.mockResolvedValue(0);
         // 后台生成在测试中立即结束
         mocks.examPaper.findUnique.mockResolvedValue(null);
+        // 掌握度触发前按 id 查询写权限；默认当前用户为各错题所有者
+        mocks.errorItem.findMany.mockImplementation(async ({ where }: { where: { id?: { in?: string[] } } }) =>
+            (where.id?.in ?? []).map((id) => ({ id, userId: 'user-1', subjectId: null })));
     });
 
     describe('POST 创建试卷', () => {
@@ -107,7 +115,11 @@ describe('/api/exams', () => {
 
             expect(response.status).toBe(201);
             const where = mocks.errorItem.findMany.mock.calls[0][0].where;
-            expect(where).toMatchObject({ userId: 'user-1', subjectId: { in: ['s1'] }, NOT: { masteryProbability: { gte: 0.5 } } });
+            expect(where).toMatchObject({
+                userId: 'user-1',
+                subjectId: { in: ['s1'] },
+                AND: [{ OR: [masteryStatusWhere('new', 50), masteryStatusWhere('reviewing', 50)] }],
+            });
             const created = mocks.examPaper.create.mock.calls[0][0].data;
             expect(created.questions.create).toHaveLength(2);
             for (const question of created.questions.create) {
@@ -146,6 +158,43 @@ describe('/api/exams', () => {
             expect(created.questions.create.map((question: { errorItemId: string }) => question.errorItemId)).toEqual(['e3', 'e2', 'e4']);
         });
 
+        it('指定题号按输入顺序出题，题数按题号个数计算并忽略范围筛选', async () => {
+            mocks.subject.findMany.mockResolvedValue([{ id: 's1', name: '数学' }]);
+            mocks.errorItem.findMany.mockResolvedValue([
+                { id: 'e1', shortId: 'AAAAAA', seqNo: 1001, questionText: '题1', questionType: 'calculation', difficultyStars: 2, _count: { practiceRecords: 0, examQuestions: 0 } },
+                { id: 'e2', shortId: 'BBBBBB', seqNo: 1002, questionText: '题2', questionType: 'solution', difficultyStars: 3, _count: { practiceRecords: 0, examQuestions: 0 } },
+            ]);
+            mocks.examPaper.create.mockResolvedValue({ id: 'p1', title: '数学', requestedCount: 2, _count: { questions: 2 } });
+
+            const response = await CREATE(json('http://localhost/api/exams', 'POST', {
+                subjectIds: ['s1'], scope: 'mastered', count: 10, difficulty: 'medium',
+                questionIds: ['BBBBBB', '#1001'],
+            }));
+
+            expect(response.status).toBe(201);
+            expect(mocks.errorItem.findMany.mock.calls[0][0].where).toEqual({
+                userId: 'user-1',
+                OR: [{ seqNo: { in: [1001] } }, { shortId: { in: ['BBBBBB'] } }],
+            });
+            const created = mocks.examPaper.create.mock.calls[0][0].data;
+            expect(created.requestedCount).toBe(2);
+            expect(created.scope).toBe('mastered');
+            expect(created.questions.create.map((question: { errorItemId: string; sourceShortId: string }) => [question.errorItemId, question.sourceShortId]))
+                .toEqual([['e2', 'BBBBBB'], ['e1', 'AAAAAA']]);
+        });
+
+        it('指定题号都找不到时返回 NO_SOURCE_ITEMS', async () => {
+            mocks.subject.findMany.mockResolvedValue([{ id: 's1', name: '数学' }]);
+            mocks.errorItem.findMany.mockResolvedValue([]);
+
+            const response = await CREATE(json('http://localhost/api/exams', 'POST', {
+                subjectIds: ['s1'], scope: 'all', count: 1, difficulty: 'medium', questionIds: ['1001'],
+            }));
+
+            expect(response.status).toBe(400);
+            expect((await response.json()).message).toBe('NO_SOURCE_ITEMS');
+        });
+
         it('没有符合条件的错题时返回 NO_SOURCE_ITEMS', async () => {
             mocks.subject.findMany.mockResolvedValue([{ id: 's1', name: '数学' }]);
             mocks.errorItem.findMany.mockResolvedValue([]);
@@ -162,7 +211,12 @@ describe('/api/exams', () => {
             const response = await CREATE(json('http://localhost/api/exams', 'POST', options));
 
             expect(response.status).toBe(400);
-            expect(mocks.subject.findMany.mock.calls[0][0].where.userId).toBe('user-1');
+            expect(mocks.subject.findMany.mock.calls[0][0].where).toMatchObject({
+                OR: [
+                    { userId: 'user-1' },
+                    { shares: { some: { memberId: 'user-1', status: 'active' } } },
+                ],
+            });
         });
 
         it('校验题量、范围与抽题规则', async () => {
@@ -307,19 +361,69 @@ describe('/api/exams', () => {
             }));
             expect(response.status).toBe(400);
         });
+
+        const bankQuestion = {
+            id: 'bq1', externalId: 'E1001', text: '题干', material: null, optionsJson: '{"A":"1"}',
+            answer: '答', analysis: '析', questionType: 'calculation', figureSvg: null,
+            knowledgePoints: '["轴对称"]', difficultyStars: 4, grade: 8, semester: '上',
+        };
+
+        it('真题库来源原题直出：按错题本学段/学科选题并复制题库快照', async () => {
+            mocks.subject.findMany.mockResolvedValue([{ id: 's1', name: '数学', stage: 'junior_high', subjectKey: 'math' }]);
+            mocks.bankQuestion.findMany.mockResolvedValue([bankQuestion]);
+            mocks.examPaper.create.mockResolvedValue({ id: 'p1', title: '数学', requestedCount: 1, _count: { questions: 1 } });
+
+            const response = await CREATE(json('http://localhost/api/exams', 'POST', {
+                subjectIds: ['s1'], tagNames: ['轴对称'], scope: 'all', count: 1, mode: 'original', source: 'question-bank',
+            }));
+
+            expect(response.status).toBe(201);
+            expect(mocks.bankQuestion.findMany.mock.calls[0][0].where).toMatchObject({
+                OR: [{ stage: 'junior_high', subjectKey: 'math' }],
+            });
+            const created = mocks.examPaper.create.mock.calls[0][0].data;
+            expect(created.difficulty).toBe('original');
+            expect(created.questions.create[0]).toMatchObject({
+                order: 1, bankQuestionId: 'bq1', errorItemId: null, sourceShortId: 'E1001',
+                questionText: '题干\nA. 1', answerText: '答', analysis: '析', status: 'ready', questionType: 'calculation',
+            });
+            // 真题库来源不查询错题库
+            expect(mocks.errorItem.findMany).not.toHaveBeenCalled();
+        });
+
+        it('真题库来源举一反三：创建 pending 题并记录题库来源 ID', async () => {
+            mocks.subject.findMany.mockResolvedValue([{ id: 's1', name: '数学', stage: 'junior_high', subjectKey: 'math' }]);
+            mocks.bankQuestion.findMany.mockResolvedValue([bankQuestion]);
+            mocks.examPaper.create.mockResolvedValue({ id: 'p1', title: '数学', requestedCount: 1, _count: { questions: 1 } });
+
+            const response = await CREATE(json('http://localhost/api/exams', 'POST', {
+                subjectIds: ['s1'], tagNames: ['轴对称'], scope: 'unmastered', count: 1, difficulty: 'hard', source: 'question-bank',
+            }));
+
+            expect(response.status).toBe(201);
+            expect(mocks.bankQuestion.findMany.mock.calls[0][0].where).toMatchObject({ difficultyStars: { in: [4] } });
+            const created = mocks.examPaper.create.mock.calls[0][0].data;
+            expect(created.questions.create[0]).toMatchObject({
+                order: 1, bankQuestionId: 'bq1', errorItemId: null, sourceShortId: 'E1001', questionType: 'calculation',
+            });
+        });
     });
 
-    it('GET 列表返回生成与录入进度', async () => {
+    it('GET 列表分页返回生成与录入进度', async () => {
+        mocks.examPaper.count.mockResolvedValue(2);
         mocks.examPaper.findMany.mockResolvedValue([{
             id: 'p1',
             title: '测试',
             questions: [{ status: 'ready', _count: { practiceRecords: 2 } }, { status: 'failed', _count: { practiceRecords: 0 } }],
         }]);
 
-        const data = await (await LIST()).json();
+        const data = await (await LIST(new Request('http://localhost/api/exams?page=2&pageSize=1'))).json();
 
-        expect(data[0]).toMatchObject({ questionCount: 2, readyCount: 1, gradedCount: 1 });
-        expect(data[0]).not.toHaveProperty('questions');
+        expect(data).toMatchObject({ total: 2, page: 2, pageSize: 1, totalPages: 2 });
+        expect(data.items[0]).toMatchObject({ questionCount: 2, readyCount: 1, gradedCount: 1 });
+        expect(data.items[0]).not.toHaveProperty('questions');
+        // 分页参数透传为 skip/take，避免一次加载全部试卷
+        expect(mocks.examPaper.findMany).toHaveBeenCalledWith(expect.objectContaining({ skip: 1, take: 1 }));
     });
 
     it('GET 详情不能查看他人的试卷', async () => {
@@ -362,6 +466,53 @@ describe('/api/exams', () => {
                 }),
             }),
         }));
+    });
+
+    it('GET 详情返回题目小问边界与历次逐问结果', async () => {
+        mocks.examPaper.findUnique.mockResolvedValue({
+            id: 'p1',
+            userId: 'user-1',
+            status: 'ready',
+            mode: 'original',
+            groupByType: false,
+            questions: [{
+                id: 'q1',
+                order: 0,
+                sourceShortId: 'AbC234',
+                questionText: '整题',
+                answerText: '整题答案',
+                figureScale: 100,
+                figureAlign: 'center',
+                score: 5,
+                errorItem: {
+                    id: 'ei1', shortId: 'AbC234', seqNo: 42, questionType: null,
+                    subQuestions: JSON.stringify([
+                        { index: 1, stem: '求 x', answer: 'x=1' },
+                        { index: 2, stem: '求 y', answer: 'y=2' },
+                    ]),
+                    subject: { name: '数学' },
+                },
+                practiceRecords: [{
+                    id: 'a1', result: 'wrong', createdAt: '2026-10-18T04:00:00.000Z',
+                    subResults: JSON.stringify([
+                        { index: 1, result: 'correct', score: 2, wrongAnswerText: null, mistakeAnalysis: null },
+                        { index: 2, result: 'wrong', score: 1, wrongAnswerText: null, mistakeAnalysis: '符号写反' },
+                    ]),
+                    score: 3,
+                }],
+            }],
+        });
+
+        const response = await DETAIL(new Request('http://localhost'), params('p1'));
+        const data = await response.json();
+
+        expect(response.status).toBe(200);
+        expect(data.questions[0].subQuestions).toEqual([
+            { index: 1, stem: '求 x', answer: 'x=1' },
+            { index: 2, stem: '求 y', answer: 'y=2' },
+        ]);
+        expect(data.questions[0].attempts[0]).toMatchObject({ result: 'wrong', score: 3 });
+        expect(data.questions[0].attempts[0].subResults).toContain('"index":2');
     });
 
     it('DELETE 只删除自己的试卷', async () => {
@@ -422,6 +573,10 @@ describe('/api/exams', () => {
             expect(svgResponse.status).toBe(200);
             expect(mocks.examQuestion.updateMany).toHaveBeenLastCalledWith({ where: { id: 'q1', paperId: 'p1' }, data: { figureSource: 'svg' } });
 
+            const uploadResponse = await UPDATE_SCALE(json('http://localhost', 'PATCH', { questionId: 'q1', figureSource: 'upload' }), params('p1'));
+            expect(uploadResponse.status).toBe(200);
+            expect(mocks.examQuestion.updateMany).toHaveBeenLastCalledWith({ where: { id: 'q1', paperId: 'p1' }, data: { figureSource: 'upload' } });
+
             expect((await UPDATE_SCALE(json('http://localhost', 'PATCH', { questionId: 'q1', figureSource: 'png' }), params('p1'))).status).toBe(400);
         });
 
@@ -454,6 +609,54 @@ describe('/api/exams', () => {
             mocks.examPaper.findUnique.mockResolvedValueOnce({ userId: 'user-1' });
             mocks.examQuestion.updateMany.mockResolvedValueOnce({ count: 0 });
             expect((await UPDATE_SCALE(json('http://localhost', 'PATCH', { questionId: 'q-other', figureScale: 80 }), params('p1'))).status).toBe(404);
+        });
+    });
+
+    describe('PATCH 保存试卷题目打印定位区域', () => {
+        const fragments = [
+            { page: 1, x: 0.1, y: 0.2, w: 0.8, h: 0.3 },
+            { page: 2, x: 0.1, y: 0, w: 0.8, h: 0.2 },
+        ];
+
+        it('按题写入归一化坐标 JSON，未命中的题不计数', async () => {
+            mocks.examPaper.findUnique.mockResolvedValue({ userId: 'user-1' });
+            mocks.examQuestion.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+
+            const response = await UPDATE_SCALE(json('http://localhost', 'PATCH', {
+                printRegions: [
+                    { questionId: 'q1', fragments },
+                    { questionId: 'q-other', fragments },
+                ],
+            }), params('p1'));
+
+            expect(response.status).toBe(200);
+            expect(await response.json()).toEqual({ updated: 1 });
+            expect(mocks.transaction).toHaveBeenCalledTimes(1);
+            expect(Array.isArray(mocks.transaction.mock.calls[0][0])).toBe(true);
+            expect(mocks.transaction.mock.calls[0][0]).toHaveLength(2);
+            expect(mocks.examQuestion.updateMany).toHaveBeenNthCalledWith(1, {
+                where: { id: 'q1', paperId: 'p1' },
+                data: { printRegions: JSON.stringify(fragments) },
+            });
+        });
+
+        it('校验页号、坐标范围、片段数量与试卷归属', async () => {
+            for (const fragments of [
+                [],
+                [{ page: 0, x: 0.1, y: 0.1, w: 0.5, h: 0.5 }],
+                [{ page: 1, x: 1.2, y: 0.1, w: 0.5, h: 0.5 }],
+                [{ page: 1, x: 0.1, y: 0.1, w: 0, h: 0.5 }],
+            ]) {
+                expect((await UPDATE_SCALE(json('http://localhost', 'PATCH', {
+                    printRegions: [{ questionId: 'q1', fragments }],
+                }), params('p1'))).status).toBe(400);
+            }
+            expect((await UPDATE_SCALE(json('http://localhost', 'PATCH', { printRegions: [] }), params('p1'))).status).toBe(400);
+
+            mocks.examPaper.findUnique.mockResolvedValueOnce({ userId: 'other' });
+            expect((await UPDATE_SCALE(json('http://localhost', 'PATCH', {
+                printRegions: [{ questionId: 'q1', fragments }],
+            }), params('p1'))).status).toBe(404);
         });
     });
 
@@ -553,6 +756,29 @@ describe('/api/exams', () => {
             expect((await UPDATE_SCALE(json('http://localhost', 'PATCH', { groupByType: true }), params('p1'))).status).toBe(404);
             expect(mocks.examPaper.update).not.toHaveBeenCalled();
         });
+
+        it('支持修改试卷名称（去除首尾空白、拒绝空标题与超长标题、校验归属）', async () => {
+            mocks.examPaper.findUnique.mockResolvedValue({ userId: 'user-1' });
+            mocks.examPaper.update.mockResolvedValue({});
+
+            const ok = await UPDATE_SCALE(json('http://localhost', 'PATCH', { title: '  期中数学巩固卷  ' }), params('p1'));
+            expect(ok.status).toBe(200);
+            expect(await ok.json()).toEqual({ title: '期中数学巩固卷' });
+            expect(mocks.examPaper.update).toHaveBeenCalledWith({
+                where: { id: 'p1' },
+                data: { title: '期中数学巩固卷' },
+            });
+
+            mocks.examPaper.update.mockClear();
+            for (const body of [{ title: '   ' }, { title: '' }, { title: 'a'.repeat(101) }, { title: '新卷', score: 2 }]) {
+                expect((await UPDATE_SCALE(json('http://localhost', 'PATCH', body), params('p1'))).status).toBe(400);
+            }
+            expect(mocks.examPaper.update).not.toHaveBeenCalled();
+
+            mocks.examPaper.findUnique.mockResolvedValueOnce({ userId: 'other' });
+            expect((await UPDATE_SCALE(json('http://localhost', 'PATCH', { title: '他人试卷' }), params('p1'))).status).toBe(404);
+            expect(mocks.examPaper.update).not.toHaveBeenCalled();
+        });
     });
 
     describe('创建试卷时快照题型', () => {
@@ -641,6 +867,97 @@ describe('/api/exams', () => {
             expect(mocks.scheduleMasteryEvaluation).toHaveBeenCalledWith(['e1', 'e2']);
         });
 
+        it('原题直出按已保存的小问逐问记录，整题结果与得分汇总', async () => {
+            const subPaper = {
+                ...paper,
+                mode: 'original',
+                questions: [{
+                    id: 'q1', errorItemId: 'e1', questionText: '整题', answerText: '整题答案', analysis: '整题解析', figureSvg: null,
+                    errorItem: {
+                        subQuestions: JSON.stringify([
+                            { index: 1, stem: '求 x', answer: 'x=1' },
+                            { index: 2, stem: '求 y', answer: 'y=2' },
+                        ]),
+                        subject: { name: '数学' },
+                    },
+                }],
+            };
+            mocks.examPaper.findUnique.mockResolvedValue(subPaper);
+
+            const response = await RESULTS(json('http://localhost', 'POST', {
+                takenAt: '2026-10-18T04:00:00.000Z',
+                results: [{
+                    questionId: 'q1',
+                    subResults: [
+                        { index: 1, result: 'correct', score: 2 },
+                        { index: 2, result: 'wrong', score: 1, mistakeAnalysis: '符号写反' },
+                    ],
+                }],
+            }), params('p1'));
+
+            expect(response.status).toBe(200);
+            const data = mocks.tx.practiceRecord.create.mock.calls[0][0].data;
+            expect(data).toMatchObject({ result: 'wrong', isCorrect: false, score: 3, source: 'exam' });
+            expect(JSON.parse(data.subResults)).toEqual([
+                { index: 1, result: 'correct', score: 2, wrongAnswerText: null, mistakeAnalysis: null },
+                { index: 2, result: 'wrong', score: 1, wrongAnswerText: null, mistakeAnalysis: '符号写反' },
+            ]);
+            expect(mocks.scheduleMasteryEvaluation).toHaveBeenCalledWith(['e1']);
+        });
+
+        it('逐问结果与题目小问边界不一致时返回 400', async () => {
+            const subPaper = {
+                ...paper,
+                mode: 'original',
+                questions: [{
+                    id: 'q1', errorItemId: 'e1', questionText: '整题', answerText: '整题答案', analysis: '整题解析', figureSvg: null,
+                    errorItem: {
+                        subQuestions: JSON.stringify([
+                            { index: 1, stem: '求 x', answer: 'x=1' },
+                            { index: 2, stem: '求 y', answer: 'y=2' },
+                        ]),
+                        subject: { name: '数学' },
+                    },
+                }],
+            };
+            mocks.examPaper.findUnique.mockResolvedValue(subPaper);
+
+            const response = await RESULTS(json('http://localhost', 'POST', {
+                results: [{ questionId: 'q1', subResults: [{ index: 1, result: 'correct' }] }],
+            }), params('p1'));
+
+            expect(response.status).toBe(400);
+            expect(mocks.tx.practiceRecord.create).not.toHaveBeenCalled();
+        });
+
+        it('举一反三题目按生成文字拆分小问后逐问记录', async () => {
+            mocks.examPaper.findUnique.mockResolvedValue({
+                ...paper,
+                mode: 'generate',
+                questions: [{
+                    id: 'q1', errorItemId: 'e1',
+                    questionText: '（1）求 x 的值\n（2）求 y 的值',
+                    answerText: '（1）x = 1\n（2）y = 2',
+                    analysis: '解析', figureSvg: null, errorItem: { subQuestions: null, subject: { name: '数学' } },
+                }],
+            });
+
+            const response = await RESULTS(json('http://localhost', 'POST', {
+                results: [{
+                    questionId: 'q1',
+                    subResults: [
+                        { index: 1, result: 'correct' },
+                        { index: 2, result: 'not_attempted' },
+                    ],
+                }],
+            }), params('p1'));
+
+            expect(response.status).toBe(200);
+            const data = mocks.tx.practiceRecord.create.mock.calls[0][0].data;
+            expect(data).toMatchObject({ result: 'wrong', isCorrect: false });
+            expect(JSON.parse(data.subResults).map((item: { result: string }) => item.result)).toEqual(['correct', 'not_attempted']);
+        });
+
         it('同一题再次录入会追加新记录', async () => {
             mocks.examPaper.findUnique.mockResolvedValue(paper);
 
@@ -677,7 +994,10 @@ describe('/api/exams', () => {
         const regenerated = { status: 'ready', questionText: '新题', answerText: '新答', analysis: '新析', figureSvg: null, error: null };
 
         it('未录入结果时重新生成题目和解答，并刷新试卷状态', async () => {
-            mocks.examQuestion.findUnique.mockResolvedValueOnce(question(0)).mockResolvedValueOnce(regenerated);
+            mocks.examQuestion.findUnique
+                .mockResolvedValueOnce(question(0))
+                .mockResolvedValueOnce(question(0))
+                .mockResolvedValueOnce(regenerated);
             mocks.generateSimilarQuestion.mockResolvedValue({ questionText: '新题', answerText: '新答', analysis: '新析' });
             mocks.examQuestion.updateMany.mockResolvedValue({ count: 1 });
             mocks.examQuestion.findMany.mockResolvedValue([{ status: 'ready' }, { status: 'ready' }]);
@@ -686,10 +1006,10 @@ describe('/api/exams', () => {
 
             expect(response.status).toBe(200);
             expect(await response.json()).toEqual(regenerated);
-            expect(mocks.generateSimilarQuestion).toHaveBeenCalledWith('原题', ['函数'], 'zh', 'hard', '初二上', null);
+            expect(mocks.generateSimilarQuestion).toHaveBeenCalledWith('原题', ['函数'], 'zh', 'hard', '初二上', null, null);
             expect(mocks.examQuestion.updateMany).toHaveBeenCalledWith({
                 where: { id: 'q1', practiceRecords: { none: {} } },
-                data: { status: 'ready', questionText: '新题', answerText: '新答', analysis: '新析', figureSvg: null, figureImage: null, figureSource: 'svg', error: null },
+                data: { mode: 'generate', difficulty: 'hard', status: 'ready', questionText: '新题', answerText: '新答', analysis: '新析', figureSvg: null, figureImage: null, figureUploadImage: undefined, figureSource: 'none', printRegions: null, qrMarkers: null, error: null },
             });
             expect(mocks.examPaper.update).toHaveBeenCalledWith({ where: { id: 'p1' }, data: { status: 'ready' } });
         });
@@ -705,7 +1025,9 @@ describe('/api/exams', () => {
         });
 
         it('生成期间录入了结果时不覆盖题目', async () => {
-            mocks.examQuestion.findUnique.mockResolvedValueOnce(question(0));
+            mocks.examQuestion.findUnique
+                .mockResolvedValueOnce(question(0))
+                .mockResolvedValueOnce(question(0));
             mocks.generateSimilarQuestion.mockResolvedValue({ questionText: '新题', answerText: '新答', analysis: '新析' });
             mocks.examQuestion.updateMany.mockResolvedValue({ count: 0 });
 
@@ -716,13 +1038,19 @@ describe('/api/exams', () => {
         });
 
         it('已录入结果时可重新生成解答，并同步录入记录的解答快照', async () => {
-            mocks.examQuestion.findUnique.mockResolvedValueOnce(question(2)).mockResolvedValueOnce({ ...regenerated, questionText: '旧题' });
+            mocks.examQuestion.findUnique
+                .mockResolvedValueOnce(question(2))
+                .mockResolvedValueOnce(question(2))
+                .mockResolvedValueOnce({ ...regenerated, questionText: '旧题' });
             mocks.reanswerQuestion.mockResolvedValue({ answerText: '新答', analysis: '新析' });
 
             const response = await regenerate({ mode: 'answer', language: 'en' });
 
             expect(response.status).toBe(200);
-            expect(mocks.reanswerQuestion).toHaveBeenCalledWith('旧题', 'en', expect.any(String), undefined, '初二上');
+            expect(mocks.reanswerQuestion).toHaveBeenCalledWith(
+                '旧题', 'en', expect.any(String), undefined, '初二上', undefined,
+                { customQuestionTypes: [], questionType: null },
+            );
             const data = { answerText: '新答', analysis: '新析' };
             expect(mocks.examQuestion.update).toHaveBeenCalledWith({ where: { id: 'q1' }, data });
             expect(mocks.practiceRecord.updateMany).toHaveBeenCalledWith({ where: { examQuestionId: 'q1' }, data });
@@ -758,26 +1086,67 @@ describe('/api/exams', () => {
             expect(mocks.examQuestion.findUnique).not.toHaveBeenCalled();
         });
 
-        it('原题直出试卷 mode=question 返回 ORIGINAL_MODE 400，mode=answer 仍允许', async () => {
+        it('原题直出试卷支持单题按指定难度替换为变式，也支持变式题 0 额度恢复原题', async () => {
+            const consumeAiQuota = (await import('@/lib/ai-quota')).consumeAiQuota as ReturnType<typeof vi.fn>;
             const originalQuestion = {
                 ...question(0),
+                mode: 'original',
+                difficulty: null,
                 paper: { userId: 'user-1', title: '试卷', difficulty: 'original', mode: 'original' },
+                errorItem: {
+                    ...question(0).errorItem,
+                    answerText: '原答',
+                    analysis: '原析',
+                    figureImage: null,
+                    figureUploadImage: null,
+                    figureSource: 'svg',
+                    figureScale: 100,
+                    figureAlign: 'center',
+                    answerSpacePx: null,
+                    questionType: 'calculation',
+                },
             };
-            mocks.examQuestion.findUnique.mockResolvedValueOnce(originalQuestion);
-
-            const questionResponse = await regenerate({ mode: 'question' });
-            expect(questionResponse.status).toBe(400);
-            expect((await questionResponse.json()).message).toBe('ORIGINAL_MODE');
-            expect(mocks.generateSimilarQuestion).not.toHaveBeenCalled();
-
-            // answer 模式不受原题限制
             mocks.examQuestion.findUnique
                 .mockResolvedValueOnce(originalQuestion)
-                .mockResolvedValueOnce({ ...regenerated, questionText: '原题' });
-            mocks.reanswerQuestion.mockResolvedValue({ answerText: '新答', analysis: '新析' });
+                .mockResolvedValueOnce(originalQuestion)
+                .mockResolvedValueOnce({ ...regenerated, mode: 'generate', difficulty: 'hard' });
+            mocks.generateSimilarQuestion.mockResolvedValueOnce({ questionText: '变式新题', answerText: '新答', analysis: '新析' });
+            mocks.examQuestion.updateMany.mockResolvedValueOnce({ count: 1 });
+            mocks.examQuestion.findMany.mockResolvedValueOnce([{ status: 'ready' }]);
 
-            const answerResponse = await regenerate({ mode: 'answer', language: 'zh' });
-            expect(answerResponse.status).toBe(200);
+            const toVariant = await regenerate({ mode: 'question', difficulty: 'hard', language: 'zh' });
+            expect(toVariant.status).toBe(200);
+            expect(await toVariant.json()).toMatchObject({ mode: 'generate', difficulty: 'hard' });
+            expect(mocks.generateSimilarQuestion).toHaveBeenCalledWith(
+                '原题',
+                ['函数'],
+                'zh',
+                'hard',
+                '初二上',
+                null,
+                'calculation',
+            );
+            expect(consumeAiQuota).toHaveBeenCalledTimes(1);
+
+            // 恢复原题：不消耗 AI 额度，不调用 AI，直接从来源错题重新快照
+            consumeAiQuota.mockClear();
+            mocks.generateSimilarQuestion.mockClear();
+            const variantQuestion = { ...originalQuestion, mode: 'generate', difficulty: 'hard' };
+            mocks.examQuestion.findUnique
+                .mockResolvedValueOnce(variantQuestion)
+                .mockResolvedValueOnce(variantQuestion)
+                .mockResolvedValueOnce({ ...regenerated, mode: 'original', difficulty: null, questionText: '原题' });
+            mocks.examQuestion.updateMany.mockResolvedValueOnce({ count: 1 });
+            mocks.examQuestion.findMany.mockResolvedValueOnce([{ status: 'ready' }]);
+
+            const toOriginal = await regenerate({ mode: 'original', language: 'zh' });
+            expect(toOriginal.status).toBe(200);
+            expect(await toOriginal.json()).toMatchObject({ mode: 'original', difficulty: null, questionText: '原题' });
+            expect(consumeAiQuota).not.toHaveBeenCalled();
+            expect(mocks.generateSimilarQuestion).not.toHaveBeenCalled();
+            expect(mocks.examQuestion.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+                data: expect.objectContaining({ mode: 'original', difficulty: null, questionText: '原题', answerText: '原答' }),
+            }));
         });
 
         it('同一题目并发重新生成时第二次返回 409，只扣一次额度、只调一次 AI', async () => {
@@ -785,7 +1154,11 @@ describe('/api/exams', () => {
             let release!: () => void;
             const gate = new Promise<void>((resolve) => { release = resolve; });
             mocks.generateSimilarQuestion.mockImplementation(() => gate.then(() => ({ questionText: '新题', answerText: '新答', analysis: '新析' })));
-            mocks.examQuestion.findUnique.mockResolvedValueOnce(question(0)).mockResolvedValue(regenerated);
+            mocks.examQuestion.findUnique
+                .mockResolvedValueOnce(question(0))
+                .mockResolvedValueOnce(question(0))
+                .mockResolvedValueOnce(question(0))
+                .mockResolvedValueOnce(regenerated);
             mocks.examQuestion.updateMany.mockResolvedValue({ count: 1 });
             mocks.examQuestion.findMany.mockResolvedValue([{ status: 'ready' }]);
 
@@ -812,11 +1185,30 @@ describe('/api/exams', () => {
             expect((await failed.json()).message).toBe('HAS_RESULTS');
 
             // 第二次额度充足，能成功发起
-            mocks.examQuestion.findUnique.mockResolvedValueOnce(question(0)).mockResolvedValueOnce(regenerated);
+            mocks.examQuestion.findUnique
+                .mockResolvedValueOnce(question(0))
+                .mockResolvedValueOnce(question(0))
+                .mockResolvedValueOnce(regenerated);
             mocks.generateSimilarQuestion.mockResolvedValue({ questionText: '新题', answerText: '新答', analysis: '新析' });
             mocks.examQuestion.updateMany.mockResolvedValue({ count: 1 });
             mocks.examQuestion.findMany.mockResolvedValue([{ status: 'ready' }]);
             expect((await regenerate({ mode: 'question', language: 'zh' })).status).toBe(200);
+        });
+
+        it('归属、状态或模式校验失败时不扣减 AI 额度', async () => {
+            const consumeAiQuota = (await import('@/lib/ai-quota')).consumeAiQuota as ReturnType<typeof vi.fn>;
+            for (const [body, invalidQuestion] of [
+                [{ mode: 'question' }, { ...question(0), paper: { ...question(0).paper, userId: 'other' } }],
+                [{ mode: 'question' }, question(1)],
+                [{ mode: 'original' }, { ...question(0), errorItem: { ...question(0).errorItem, questionText: '' } }],
+                [{ mode: 'question' }, { ...question(0), errorItem: null }],
+                [{ mode: 'answer' }, { ...question(0), status: 'failed' }],
+            ] as const) {
+                mocks.examQuestion.findUnique.mockResolvedValueOnce(invalidQuestion);
+                const response = await regenerate(body as object);
+                expect(response.status).not.toBe(200);
+            }
+            expect(consumeAiQuota).not.toHaveBeenCalled();
         });
     });
 
@@ -831,10 +1223,77 @@ describe('/api/exams', () => {
 
             await generateExamPaper('p1', 'zh');
 
-            expect(mocks.generateSimilarQuestion).toHaveBeenCalledWith('原题1', ['函数'], 'zh', 'hard', null, undefined);
+            expect(mocks.generateSimilarQuestion).toHaveBeenCalledWith('原题1', ['函数'], 'zh', 'hard', null, undefined, null);
             expect(mocks.examQuestion.update).toHaveBeenCalledWith({
                 where: { id: 'q1' },
-                data: { status: 'ready', questionText: '新题', answerText: '答', analysis: '析', figureSvg: null, figureImage: 'data:image/png;base64,QUJD', figureSource: 'image', error: null },
+                data: { status: 'ready', questionText: '新题', answerText: '答', analysis: '析', figureSvg: null, figureImage: 'data:image/png;base64,QUJD', figureUploadImage: undefined, figureSource: 'none', error: null },
+            });
+            expect(mocks.examQuestion.update).toHaveBeenCalledWith({ where: { id: 'q2' }, data: { status: 'failed', error: 'SOURCE_DELETED' } });
+            expect(mocks.examPaper.update).toHaveBeenLastCalledWith({ where: { id: 'p1' }, data: { status: 'partial' } });
+        });
+
+        it('单选题来源按单选题生成，并把卷面题型更新为实际生成题型', async () => {
+            mocks.examPaper.findUnique.mockResolvedValue({ difficulty: 'medium', questions: [{ id: 'q1' }] });
+            mocks.examQuestion.findUnique.mockResolvedValueOnce({
+                errorItem: {
+                    questionText: '求方程的解。\nA. 2\nB. 4',
+                    knowledgePoints: null,
+                    gradeSemester: '初二上',
+                    figureImage: null,
+                    figureUploadImage: null,
+                    figureSource: 'svg',
+                    questionType: 'single_choice',
+                    tags: [{ name: '一元二次方程' }],
+                },
+            });
+            mocks.generateSimilarQuestion.mockResolvedValue({
+                questionText: '求新方程的解。\nA. 3\nB. 5\nC. 7\nD. 9',
+                answerText: 'B. 5',
+                analysis: '代入检验',
+            });
+            mocks.examQuestion.findMany.mockResolvedValue([{ status: 'ready' }]);
+
+            await generateExamPaper('p1', 'zh');
+
+            expect(mocks.generateSimilarQuestion).toHaveBeenCalledWith(
+                '求方程的解。\nA. 2\nB. 4',
+                ['一元二次方程'],
+                'zh',
+                'medium',
+                '初二上',
+                undefined,
+                'single_choice',
+            );
+            expect(mocks.examQuestion.update).toHaveBeenCalledWith(expect.objectContaining({
+                where: { id: 'q1' },
+                data: expect.objectContaining({
+                    status: 'ready',
+                    questionType: 'single_choice',
+                    questionText: '求新方程的解。\nA. 3\nB. 5\nC. 7\nD. 9',
+                }),
+            }));
+        });
+
+        it('真题库来源按题库题目生成变式，题库题目删除时标记来源缺失', async () => {
+            mocks.examPaper.findUnique.mockResolvedValue({ difficulty: 'hard', questions: [{ id: 'q1' }, { id: 'q2' }] });
+            mocks.examQuestion.findUnique
+                .mockResolvedValueOnce({ bankQuestionId: 'bq1', errorItem: null })
+                .mockResolvedValueOnce({ bankQuestionId: 'bq-deleted', errorItem: null });
+            mocks.bankQuestion.findUnique
+                .mockResolvedValueOnce({
+                    text: '题库题', material: '材料', optionsJson: '{"A":"1"}', knowledgePoints: '["勾股定理"]',
+                    grade: 8, semester: '上', figureSvg: '<svg></svg>',
+                })
+                .mockResolvedValueOnce(null);
+            mocks.generateSimilarQuestion.mockResolvedValue({ questionText: '新题', answerText: '答', analysis: '析' });
+            mocks.examQuestion.findMany.mockResolvedValue([{ status: 'ready' }, { status: 'failed' }]);
+
+            await generateExamPaper('p1', 'zh');
+
+            expect(mocks.generateSimilarQuestion).toHaveBeenCalledWith('材料\n题库题\nA. 1', ['勾股定理'], 'zh', 'hard', '初二上', '<svg></svg>', null);
+            expect(mocks.examQuestion.update).toHaveBeenCalledWith({
+                where: { id: 'q1' },
+                data: { status: 'ready', questionText: '新题', answerText: '答', analysis: '析', figureSvg: null, figureImage: null, figureUploadImage: null, figureSource: 'none', error: null },
             });
             expect(mocks.examQuestion.update).toHaveBeenCalledWith({ where: { id: 'q2' }, data: { status: 'failed', error: 'SOURCE_DELETED' } });
             expect(mocks.examPaper.update).toHaveBeenLastCalledWith({ where: { id: 'p1' }, data: { status: 'partial' } });

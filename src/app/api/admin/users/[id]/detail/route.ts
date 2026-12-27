@@ -98,7 +98,9 @@ export const GET = withAdmin(async (_req: Request, { params }: RouteContext) => 
                 id: true,
                 questionText: true,
                 ocrText: true,
+                masteryLevel: true,
                 masteryProbability: true,
+                masterySource: true,
                 createdAt: true,
                 _count: PRACTICE_RECORD_COUNT,
                 subject: {
@@ -126,7 +128,7 @@ export const GET = withAdmin(async (_req: Request, { params }: RouteContext) => 
                 id: item.id,
                 questionText: item.questionText,
                 ocrText: item.ocrText,
-                masteryStatus: masteryStatusOf(item._count.practiceRecords, item.masteryProbability, user.masteryThreshold),
+                masteryStatus: masteryStatusOf(item._count.practiceRecords, item.masteryProbability, user.masteryThreshold, item.masterySource, item.masteryLevel),
                 createdAt: item.createdAt,
                 subject: item.subject,
             })),
