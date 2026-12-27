@@ -2,7 +2,8 @@
 /**
  * 每日数据备份：以管理员身份调用生产实例的导出接口（全部用户），剥离图片
  * （base64 数据 URL）后提交到 fork 的 data-backup 分支。备份在独立 worktree
- * 中提交，不影响 main 工作区；仅在数据变化时产生提交。
+ * 中提交，不影响 main 工作区；仅在数据变化时产生提交。云端语音缓存与错题本
+ * 共享关系（含成员邮箱）也不进入备份，见 stripBackupImages。
  *
  * 用法：
  *   node scripts/git-backup.mjs [--no-push]   完整流程：导出 → 剥离 → 提交 → 推送
@@ -26,6 +27,15 @@ const BACKUP_FILE = 'data-backup/backup.json';
 /** 文本字段（如 SVG 配图）中内嵌的位图数据 URI；上游允许 SVG 内嵌 <image href="data:image/…;base64,…"> */
 const EMBEDDED_IMAGE_URI = /data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\-_]+/gi;
 
+/** 任意类型的 base64 数据 URI（图片、音频、字体等），用于剥离后的最后检查 */
+const BASE64_DATA_URI = /data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64,/gi;
+
+/** 返回文本中第一处 base64 数据 URI（如 data:audio/mpeg;base64,），没有则返回 null */
+export function findBase64DataUri(text) {
+    BASE64_DATA_URI.lastIndex = 0;
+    return BASE64_DATA_URI.exec(text)?.[0] ?? null;
+}
+
 /**
  * 递归摘除任意字符串中内嵌的位图数据 URI，兜住上游在未列举位置新增的图片；
  * 已知字段由 stripBackupImages 按导入侧要求的值置空，这里只清其余位置。
@@ -43,12 +53,17 @@ function stripEmbeddedImages(value) {
 /**
  * 剥离备份对象中的图片数据，保持结构不变：
  * - 错题原图（originalImageUrl，base64 data URL）置空字符串
- * - 错题裁剪原配图（figureImage，PNG data URI，备份第 17 版起导出）置 null，导入侧回退到 AI 重绘的 SVG
+ * - 错题裁剪原配图与手动上传的清晰配图（figureImage、figureUploadImage）置 null，导入侧回退到 AI 重绘的 SVG
  * - 试卷题目与练习记录快照中的原题截图置 null（导入侧这两处可空）
- * - 试卷题目的来源错题原配图快照（figureImage，备份第 19 版起导出）置 null，同样回退到 SVG
+ * - 试卷题目的来源错题原配图与上传配图快照（figureImage、figureUploadImage）置 null，同样回退到 SVG
+ * - 试卷作答照片与切图（answerSheets[].image、crops[].image）置空字符串，导入侧跳过没有照片的页
  * - 识别导入任务/多题批次的整页图片（imageData）置空字符串
  * - 其余位置内嵌的位图数据 URI（如 SVG 配图里的 <image>）递归摘除
  * - exportedAt 清零：变更检测基于实际数据，避免每天生成仅时间戳不同的提交
+ *
+ * 以下内容整体不进入公开备份（只是可重建的附属数据，不影响题目）：
+ * - 云端语音缓存（ttsSpeeches）：每条带裸 base64 音频，没有 data: 前缀，图片规则与保险都拦不住
+ * - 错题本共享关系（notebookShares）：带成员邮箱与姓名，邮箱即登录账号；恢复后重新邀请
  */
 export function stripBackupImages(backup) {
     const out = structuredClone(backup);
@@ -58,6 +73,7 @@ export function stripBackupImages(backup) {
             if (item && typeof item === 'object') {
                 if ('originalImageUrl' in item) item.originalImageUrl = '';
                 if ('figureImage' in item) item.figureImage = null;
+                if ('figureUploadImage' in item) item.figureUploadImage = null;
             }
         }
     }
@@ -68,6 +84,16 @@ export function stripBackupImages(backup) {
             if (row && typeof row === 'object') {
                 if ('originalImageUrl' in row) row.originalImageUrl = null;
                 if ('figureImage' in row) row.figureImage = null;
+                if ('figureUploadImage' in row) row.figureUploadImage = null;
+            }
+        }
+    }
+    for (const paper of Array.isArray(out.examPapers) ? out.examPapers : []) {
+        for (const sheet of (paper && typeof paper === 'object' && Array.isArray(paper.answerSheets)) ? paper.answerSheets : []) {
+            if (!sheet || typeof sheet !== 'object') continue;
+            if ('image' in sheet) sheet.image = '';
+            for (const crop of Array.isArray(sheet.crops) ? sheet.crops : []) {
+                if (crop && typeof crop === 'object' && 'image' in crop) crop.image = '';
             }
         }
     }
@@ -77,6 +103,8 @@ export function stripBackupImages(backup) {
             if (row && typeof row === 'object' && 'imageData' in row) row.imageData = '';
         }
     }
+    out.ttsSpeeches = [];
+    out.notebookShares = [];
     return stripEmbeddedImages(out);
 }
 
@@ -145,9 +173,10 @@ async function main() {
 
     const target = `${worktree}/${BACKUP_FILE}`;
     const serialized = JSON.stringify(stripBackupImages(backup), null, 2);
-    // 保险：上游格式升版若新增图片字段，这里直接失败而不是把图片提交进公开仓库
-    if (serialized.includes('data:image')) {
-        throw new Error('剥离后仍检测到 data:image 数据：备份格式可能有新增图片字段，请更新 stripBackupImages');
+    // 保险：上游格式升版若新增图片或其他 base64 媒体字段，这里直接失败而不是把它们提交进公开仓库
+    const leaked = findBase64DataUri(serialized);
+    if (leaked) {
+        throw new Error(`剥离后仍检测到 base64 数据 URI（${leaked}）：备份格式可能有新增图片或媒体字段，请更新 stripBackupImages`);
     }
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, `${serialized}\n`);
